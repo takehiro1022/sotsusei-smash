@@ -383,12 +383,12 @@ class BreakParticleSystem {
 // ==========================================
 class NewtonTriviaGame {
   constructor() {
-    this.STORAGE_KEY = "newton_trivia_stock_ids_v1";
+    this.currentGenre = "trivia"; // "trivia" または "reiwa_jpop"
     this.sound = new SoundEngine();
     this.particleSys = null;
 
     // ゲーム状態
-    this.stockIds = []; // 残り問題ID一覧
+    this.stockIds = []; // 残り問題ID一覧（現在のジャンル用）
     this.currentQuizSet = []; // 現在の10問
     this.currentIdx = 0; // 現在何問目か（0〜9）
     this.history = []; // 今回の回答履歴 {q, isCorrect, chosen}
@@ -403,6 +403,13 @@ class NewtonTriviaGame {
       screenQuiz: document.getElementById("screen-quiz"),
       screenResult: document.getElementById("screen-result"),
       screenFail: document.getElementById("screen-fail"),
+      // ジャンル関連
+      tabTrivia: document.getElementById("tab-genre-trivia"),
+      tabReiwaJpop: document.getElementById("tab-genre-reiwa-jpop"),
+      titleSubText: document.getElementById("title-sub-text"),
+      titleStockLabel: document.getElementById("title-stock-label"),
+      quizGenreBadge: document.getElementById("quiz-genre-badge"),
+      // ストック・進行
       stockCountTitle: document.getElementById("title-stock-count"),
       stockBarTitle: document.getElementById("title-stock-bar"),
       quizStockStatus: document.getElementById("quiz-stock-status"),
@@ -446,6 +453,11 @@ class NewtonTriviaGame {
     this.init();
   }
 
+  // 現在選択中のジャンル情報
+  get genreInfo() {
+    return QUESTION_SETS[this.currentGenre] || QUESTION_SETS.trivia;
+  }
+
   init() {
     const canvas = document.getElementById("break-canvas");
     this.particleSys = new BreakParticleSystem(canvas);
@@ -464,14 +476,39 @@ class NewtonTriviaGame {
     this.updateStockUI();
   }
 
+  // ジャンル切り替え（世界の雑学 vs 令和J-POP）
+  switchGenre(genreKey) {
+    if (!QUESTION_SETS[genreKey] || this.currentGenre === genreKey) return;
+    this.currentGenre = genreKey;
+
+    if (this.dom.tabTrivia && this.dom.tabReiwaJpop) {
+      this.dom.tabTrivia.classList.toggle("active", genreKey === "trivia");
+      this.dom.tabReiwaJpop.classList.toggle("active", genreKey === "reiwa_jpop");
+    }
+
+    if (this.dom.titleSubText) {
+      this.dom.titleSubText.textContent = genreKey === "reiwa_jpop"
+        ? "〜 令和のヒットチャートと100の旋律 〜"
+        : "〜 万有引力と100の真理 〜";
+    }
+
+    if (this.dom.titleStockLabel) {
+      this.dom.titleStockLabel.textContent = `現在残されている【${this.genreInfo.name}】ストック`;
+    }
+
+    this.loadStock();
+    this.updateStockUI();
+    this.speakNewton(this.genreInfo.startDialogue);
+  }
+
   createCosmicStars() {
     const container = document.getElementById("cosmos-bg");
     if (!container) return;
     for (let i = 0; i < 70; i++) {
       const star = document.createElement("div");
       star.className = "star";
-      star.style.left = `${Math.random() * 100}%`;
-      star.style.top = `${Math.random() * 100}%`;
+      star.style.left = `${Math.random() * 50}%`;
+      star.style.top = `${Math.random() * 50}%`;
       const size = Math.random() * 2.5 + 1;
       star.style.width = `${size}px`;
       star.style.height = `${size}px`;
@@ -482,13 +519,18 @@ class NewtonTriviaGame {
   }
 
   loadStock() {
+    const qList = this.genreInfo.questions;
     try {
-      const saved = localStorage.getItem(this.STORAGE_KEY);
+      let saved = localStorage.getItem(this.genreInfo.storageKey);
+      // 旧キーとの互換性（triviaの場合）
+      if (!saved && this.currentGenre === "trivia") {
+        saved = localStorage.getItem("newton_trivia_stock_ids_v1");
+      }
       if (saved) {
         const ids = JSON.parse(saved);
         if (Array.isArray(ids) && ids.length > 0) {
           // 有効なIDのみフィルタ
-          const validIds = ids.filter(id => ALL_QUESTIONS.some(q => q.id === id));
+          const validIds = ids.filter(id => qList.some(q => q.id === id));
           if (validIds.length > 0) {
             this.stockIds = validIds;
             return;
@@ -499,25 +541,29 @@ class NewtonTriviaGame {
       console.warn("localStorage load failed", e);
     }
     // 初期値: 全100問のID
-    this.stockIds = ALL_QUESTIONS.map(q => q.id);
+    this.stockIds = qList.map(q => q.id);
     this.saveStock();
   }
 
   saveStock() {
     try {
-      localStorage.setItem(this.STORAGE_KEY, JSON.stringify(this.stockIds));
+      localStorage.setItem(this.genreInfo.storageKey, JSON.stringify(this.stockIds));
     } catch (e) {
       console.warn("localStorage save failed", e);
     }
   }
 
   resetStock() {
-    if (confirm("真理ストックを全100問に戻しますか？")) {
-      this.stockIds = ALL_QUESTIONS.map(q => q.id);
+    const genreName = this.genreInfo.name;
+    if (confirm(`【${genreName}】のストックを全50問に戻しますか？`)) {
+      this.stockIds = this.genreInfo.questions.map(q => q.id);
       this.saveStock();
       this.updateStockUI();
       this.sound.playClick();
-      this.speakNewton("すべての真理を再びストックに戻したぞ。刮目して挑むがよい！");
+      const resetMsg = this.currentGenre === "reiwa_jpop"
+        ? "令和J-POPの全50曲ストックを元通り補充したぞ！胸を張って奏でるがよい！"
+        : "すべての真理を再びストックに戻したぞ。刮目して挑むがよい！";
+      this.speakNewton(resetMsg);
     }
   }
 
@@ -526,6 +572,20 @@ class NewtonTriviaGame {
       const muted = this.sound.toggleMute();
       this.dom.soundBtn.innerHTML = muted ? "🔇 音声: OFF" : "🔊 音声: ON";
     });
+
+    // ジャンル切り替えタブ
+    if (this.dom.tabTrivia) {
+      this.dom.tabTrivia.addEventListener("click", () => {
+        this.sound.playClick();
+        this.switchGenre("trivia");
+      });
+    }
+    if (this.dom.tabReiwaJpop) {
+      this.dom.tabReiwaJpop.addEventListener("click", () => {
+        this.sound.playClick();
+        this.switchGenre("reiwa_jpop");
+      });
+    }
 
     this.dom.btnStart.addEventListener("click", () => {
       this.sound.playClick();
@@ -595,8 +655,8 @@ class NewtonTriviaGame {
 
   updateStockUI() {
     const count = this.stockIds.length;
-    this.dom.stockCountTitle.textContent = `${count} / 100 問`;
-    this.dom.stockBarTitle.style.width = `${(count / 100) * 100}%`;
+    this.dom.stockCountTitle.textContent = `${count} / 50 問`;
+    this.dom.stockBarTitle.style.width = `${(count / 50) * 100}%`;
     this.dom.quizStockStatus.textContent = `残りストック: ${count}問`;
 
     if (count === 10) {
@@ -633,7 +693,7 @@ class NewtonTriviaGame {
 
     if (screenName === "title") {
       this.dom.screenTitle.classList.add("active");
-      this.speakNewton("万有引力の理を超え、授かりし翼とともに100の真理を解き明かしてみせよ！");
+      this.speakNewton(this.genreInfo.startDialogue);
     } else if (screenName === "quiz") {
       this.dom.screenQuiz.classList.add("active");
     } else if (screenName === "result") {
@@ -653,7 +713,7 @@ class NewtonTriviaGame {
   // ==========================================
   startNewGame() {
     if (this.stockIds.length === 0) {
-      alert("すでに全ての真理を解き明かしました！リセットして最初から挑戦してください。");
+      alert(`すでに【${this.genreInfo.name}】の全問題を解き明かしました！リセットして最初から挑戦してください。`);
       return;
     }
 
@@ -667,10 +727,11 @@ class NewtonTriviaGame {
 
     const countToPick = Math.min(10, pool.length);
     const selectedIds = pool.slice(0, countToPick);
+    const qList = this.genreInfo.questions;
 
     // 抽出したIDに対応する問題データを取得
     this.currentQuizSet = selectedIds.map(id => {
-      const q = ALL_QUESTIONS.find(item => item.id === id);
+      const q = qList.find(item => item.id === id);
       // 選択肢のシャッフルコピーを作成
       const originalOptions = q.options.map((opt, idx) => ({ text: opt, isCorrect: idx === q.answer }));
       for (let i = originalOptions.length - 1; i > 0; i--) {
@@ -691,15 +752,20 @@ class NewtonTriviaGame {
     this.isAnswering = false;
     this.lives = this.maxLives; // ライフを2つに全回復
 
+    // クイズ画面のジャンルバッジ更新
+    if (this.dom.quizGenreBadge) {
+      this.dom.quizGenreBadge.textContent = this.genreInfo.badge;
+    }
+
     this.showScreen("quiz");
     this.updateStockUI();
     this.updateLifeUI();
 
     // ラスト10問突入時の特別演出
     if (this.stockIds.length === 10) {
-      this.speakNewton("⚠️ 残り10問… これぞ究極の真理への最後の試練！全問正解してみせよ！");
+      this.speakNewton(this.genreInfo.lastTenDialogue);
     } else {
-      this.speakNewton("さあ、知の重力を感じながら10問に挑むのだ！");
+      this.speakNewton(this.genreInfo.startDialogue);
     }
 
     this.renderQuestion();
@@ -713,7 +779,7 @@ class NewtonTriviaGame {
 
     // ヘッダー進行状況
     this.dom.quizProgressText.textContent = `第 ${qNumber} 問 / 10問`;
-    this.dom.quizProgressFill.style.width = `${((qNumber - 1) / 10) * 100}%`;
+    this.dom.quizProgressFill.style.width = `${((qNumber - 1) / 10) * 50}%`;
     this.dom.qNumberTag.textContent = `QUESTION 0${qNumber}`;
     this.dom.qText.textContent = q.question;
 
@@ -765,13 +831,7 @@ class NewtonTriviaGame {
       clickedBtn.classList.add("correct");
       this.sound.playCorrect();
 
-      const compliments = [
-        "見事だ！真理への第一歩だな！",
-        "フッ…素晴らしい！我が背の翼も歓喜しておるぞ！",
-        "その通り！知の翼を広げ、真理へ羽ばたくのだ！",
-        "刮目したぞ！リンゴよ、問題を砕け！",
-        "天晴れ！光り輝く翼とともにリンゴを放とう！"
-      ];
+      const compliments = this.genreInfo.correctCompliments;
       this.speakNewton(compliments[this.currentIdx % compliments.length]);
 
       // 0.25秒後にリンゴ投擲アニメーション開始
@@ -811,7 +871,7 @@ class NewtonTriviaGame {
         }, 1400);
       } else {
         // ★ ライフ全損（2ミス目ゲームオーバー）
-        this.speakNewton("ぬぅ…！ライフが尽きてしまったか。真理への道は甘くはないのだ。");
+        this.speakNewton(this.genreInfo.wrongDialogue);
         setTimeout(() => {
           this.showFailureScreen(q, chosenIdx);
         }, 1400);
@@ -900,23 +960,35 @@ class NewtonTriviaGame {
     if (remainingCount === 0) {
       // ==========================================
       // 【完全クリア！】全ストック完答（問題がなくなった）
-      // 「この世の心理に気づいた」
       // ==========================================
       this.sound.playFinalWin();
-      this.speakNewton("おお…！ すべての真理を解き明かしたか！ 君こそが新たな知の巨人だ！");
+      const winNewton = this.currentGenre === "reiwa_jpop"
+        ? "見事だ…！ 令和の50の旋律をすべて解き明かしたか！ 君こそが令和J-POPの至高のマエストロだ！"
+        : "おお…！ すべての真理を解き明かしたか！ 君こそが新たな知の巨人だ！";
+      this.speakNewton(winNewton);
 
-      this.dom.resultBadge.textContent = "★ ALL TRIVIA CONQUERED ★";
+      this.dom.resultBadge.textContent = this.currentGenre === "reiwa_jpop"
+        ? "★ ALL REIWA J-POP CONQUERED ★"
+        : "★ ALL TRIVIA CONQUERED ★";
       this.dom.resultTitle.className = "result-title complete";
-      this.dom.resultTitle.textContent = "この世の心理に気づいた";
+      this.dom.resultTitle.textContent = this.genreInfo.completeTitle;
 
-      this.dom.resultDesc.innerHTML = `
-        信じられん…！ 100問すべての真理ストックを完全に制覇した！<br>
-        万有引力、宇宙の神秘、生命と歴史の全てを巡り、<br>
-        <strong>君はこの世の真の心理に到達したのだ！</strong>
-      `;
+      if (this.currentGenre === "reiwa_jpop") {
+        this.dom.resultDesc.innerHTML = `
+          信じられん…！ 50曲すべての令和J-POP問題を完全に制覇した！<br>
+          YOASOBI、Ado、Official髭男dism、King Gnu、Mrs. GREEN APPLE…<br>
+          <strong>君は令和を揺るがしたすべての音楽の真理に到達したのだ！</strong>
+        `;
+      } else {
+        this.dom.resultDesc.innerHTML = `
+          信じられん…！ 50問すべての真理ストックを完全に制覇した！<br>
+          万有引力、宇宙の神秘、生命と歴史の全てを巡り、<br>
+          <strong>君はこの世の真の心理に到達したのだ！</strong>
+        `;
+      }
 
       this.dom.stockBurnedNotice.innerHTML = `
-        🍎 <strong>全100問の真理ストックが完全に解き明かされました！</strong>
+        🍎 <strong>全50問の【${this.genreInfo.name}】ストックが完全に解き明かされました！</strong>
       `;
 
       this.dom.btnNextTen.style.display = "none";
@@ -925,19 +997,21 @@ class NewtonTriviaGame {
     } else {
       // ==========================================
       // 【10問全問正解】（まだストックあり）
-      // 「この世の心理の一部に気づいた」
       // ==========================================
       this.sound.playPartialWin();
-      this.speakNewton("素晴らしい！10問全問正解だ！着実に真理へと近づいているぞ！");
+      const stageWinNewton = this.currentGenre === "reiwa_jpop"
+        ? "素晴らしい！10曲の調べを完璧に見抜いたぞ！着実に全曲制覇へと近づいている！"
+        : "素晴らしい！10問全問正解だ！着実に真理へと近づいているぞ！";
+      this.speakNewton(stageWinNewton);
 
       this.dom.resultBadge.textContent = "STAGE CLEAR";
       this.dom.resultTitle.className = "result-title partial";
-      this.dom.resultTitle.textContent = "この世の心理の一部に気づいた";
+      this.dom.resultTitle.textContent = this.genreInfo.resultTitle;
 
       this.dom.resultDesc.innerHTML = `
         見事な洞察力だ。今回の10問をすべて看破した！<br>
-        だが、世界の真理はまだ広大だ。<br>
-        <strong>残りの真理ストック: あと ${remainingCount} 問</strong>
+        だが、【${this.genreInfo.name}】の世界はまだ広大だ。<br>
+        <strong>残りのストック: あと ${remainingCount} 問</strong>
       `;
 
       this.dom.stockBurnedNotice.innerHTML = `
@@ -960,7 +1034,10 @@ class NewtonTriviaGame {
       ⭕ 正解: <b>${failedQ.options[failedQ.answer]}</b><br><br>
       💡 <b>解説:</b> ${failedQ.explanation}
     `;
-    this.speakNewton("失敗を恐れるな。私も無数の仮説と失敗の肩の上に立っているのだから。");
+    const failDialogue = this.currentGenre === "reiwa_jpop"
+      ? "リズムの乱れを悔やむ必要はない。名曲もまた試行錯誤から生まれるのだから。"
+      : "失敗を恐れるな。私も無数の仮説と失敗の肩の上に立っているのだから。";
+    this.speakNewton(failDialogue);
   }
 }
 

@@ -306,6 +306,62 @@ body {
   letter-spacing: 1px;
 }
 
+/* ジャンル選択タブ */
+.genre-selector {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 20px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.genre-btn {
+  font-family: var(--font-serif);
+  font-size: 15px;
+  font-weight: 700;
+  padding: 10px 22px;
+  border-radius: 28px;
+  border: 1.5px solid rgba(212, 175, 55, 0.4);
+  background: rgba(18, 25, 48, 0.85);
+  color: var(--text-sub);
+  cursor: pointer;
+  transition: all 0.25s ease;
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4);
+}
+
+.genre-btn:hover {
+  border-color: var(--gold-glow);
+  color: #ffffff;
+  transform: translateY(-2px);
+  box-shadow: 0 6px 20px rgba(212, 175, 55, 0.3);
+}
+
+.genre-btn.active {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.9) 0%, rgba(184, 134, 11, 0.95) 100%);
+  border-color: #ffd700;
+  color: #070b19;
+  font-weight: 900;
+  box-shadow: 0 0 20px rgba(255, 215, 0, 0.5);
+  transform: scale(1.04);
+}
+
+/* クイズ画面ヘッダーのジャンルバッジ */
+.quiz-genre-badge {
+  font-size: 11px;
+  font-family: var(--font-serif);
+  padding: 3px 10px;
+  border-radius: 12px;
+  background: rgba(212, 175, 55, 0.2);
+  border: 1px solid var(--gold-primary);
+  color: var(--gold-light);
+  letter-spacing: 1px;
+  white-space: nowrap;
+}
+
 .title-stock-box {
   background: rgba(18, 25, 48, 0.7);
   border: 1px solid rgba(212, 175, 55, 0.3);

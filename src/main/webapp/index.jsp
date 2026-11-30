@@ -172,7 +172,7 @@
             </a>
 
             <!-- ゲーム2 -->
-            <a href="games/MonkeyClimber_Web/index.html" class="game-card">
+            <a href="games/MonkeyClimber(完成版)/index.html" class="game-card">
                 <div class="card-banner theme-monkey">🐒🦀</div>
                 <div class="card-body">
                     <span class="genre-tag">クライミング</span>

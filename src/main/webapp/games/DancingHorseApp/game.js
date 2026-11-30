@@ -1,8 +1,20 @@
 // =============================================================================
 // Dancing Horse Revolution - HTML5 / JavaScript Edition
 // =============================================================================
+// 【プログラム全体の役割】
+// HTML Canvas にリズムゲームを描画し、Audio API で楽曲・効果音を再生する。
+// GameEngine がゲーム全体を管理し、Note / Chart / Horse / SoundManager に
+// 役割を分けている。データベースは使用していないため、ここでいう削除は
+// ゲーム中の配列（ノーツ・演出）の管理を指す。
+// 【削除方針】
+// 論理削除：isHit / isMissed などの状態で、対象を判定・描画から除外する。
+// 物理削除：不要になった要素を配列.splice() で実際に取り除く。
+// 譜面そのものや楽曲ファイルを削除する処理ではない。
+// =============================================================================
 
 // --- 楽曲リスト定義 ---
+// 曲ごとの設定をまとめた配列。選曲画面・再生処理・譜面読み込みで共用する。
+// id は譜面の振り分けとハイスコア保存キーに使用するため、重複させない。
 const SONGS = [
     {
         id: 'dance_with_me',
@@ -29,10 +41,59 @@ const SONGS = [
         description: '「What!」のシャウトと重低音キックが炸裂する熱狂の2分超えロングトラック！',
         color: '#00d4ff',
         icon: '💥'
+    },
+    {
+        id: 'let_it_go',
+        title: 'Let It Go',
+        artist: 'FL Studio',
+        genre: 'Future Vocal EDM',
+        bpm: 120.0,
+        duration: 88.0,
+        src: 'music3.m4a',
+        fallbackSrc: 'music3.m4a',
+        description: '「These eyes... Let it go!」美麗ボーカルと強烈ドロップが響く最新EDMトラック！',
+        color: '#a855f7',
+        icon: '✨'
     }
 ];
 
+// --- 難易度設定マスター ---
+const DIFFICULTIES = ['NORMAL', 'HARD', 'EXPERT'];
+
+const DIFFICULTY_CONFIG = {
+    NORMAL: {
+        label: 'NORMAL',
+        color: '#32cd32',      // ライムグリーン
+        missDamage: 9,
+        lifeRecovery: { perfect: 3.0, great: 2.0, good: 0.8 },
+        description: '基本ビートでリズムに乗れる標準難易度'
+    },
+    HARD: {
+        label: 'HARD',
+        color: '#ff3b30',      // ブライトレッド
+        missDamage: 12,
+        lifeRecovery: { perfect: 2.5, great: 1.5, good: 0.5 },
+        description: '裏拍やシンコペーションを織り交ぜた高難度'
+    },
+    EXPERT: {
+        label: 'EXPERT',
+        color: '#e040fb',      // ネオンパープル / マゼンタ
+        missDamage: 16,        // 超絶難度: MISSが命取り！
+        lifeRecovery: { perfect: 2.0, great: 1.0, good: 0.3 },
+        description: '16分連打・トリル・階段が炸裂する極限難易度'
+    }
+};
+
+// ノーツ描画スタイル定数（フレームごとのオブジェクト生成を抑止し軽量化）
+const NOTE_STYLES = [
+    { noteColor: 'rgb(0, 225, 255)', glowColor: 'rgba(0, 225, 255, 0.5)' },   // 0: ← Cyan
+    { noteColor: 'rgb(255, 45, 120)', glowColor: 'rgba(255, 45, 120, 0.5)' }, // 1: ↑ Pink
+    { noteColor: 'rgb(0, 255, 136)', glowColor: 'rgba(0, 255, 136, 0.5)' },   // 2: ↓ Green
+    { noteColor: 'rgb(255, 200, 20)', glowColor: 'rgba(255, 200, 20, 0.5)' }  // 3: → Gold
+];
+
 // --- 1. サウンドマネージャー ---
+// BGM と Web Audio API による合成効果音を担当する。ゲーム判定ロジックとは分離する。
 class SoundManager {
     constructor() {
         this.audioCtx = null;
@@ -53,9 +114,15 @@ class SoundManager {
         });
     }
 
+    // ブラウザーの音声出力環境を初期化する。ユーザー操作後の呼び出しが基本。
     initAudioContext() {
         if (!this.audioCtx) {
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            // Web Audio API 非対応環境では効果音を無効化し、ゲーム本体は継続させる。
+            if (!AudioContextClass) {
+                console.warn('このブラウザーは Web Audio API に対応していません。');
+                return;
+            }
             this.audioCtx = new AudioContextClass();
         }
         if (this.audioCtx.state === 'suspended') {
@@ -63,6 +130,7 @@ class SoundManager {
         }
     }
 
+    // 指定された楽曲ファイルを Audio 要素に読み込ませる。
     loadSong(song) {
         this.currentSong = song;
         this.isLoaded = false;
@@ -109,6 +177,8 @@ class SoundManager {
     }
 
     // 合成タップ音
+    // 判定ランクに応じた短い電子音を Web Audio API で生成する。
+    // 音声ノードは再生後に stop されるため、再利用せず都度生成する。
     playHitSE(rating) {
         if (!this.audioCtx) return;
         try {
@@ -174,7 +244,9 @@ class SoundManager {
                 osc.start(t);
                 osc.stop(t + 0.12);
             }
-        } catch (e) { }
+        } catch (e) {
+            console.warn('判定効果音の再生に失敗しました:', e);
+        }
     }
 
     playFeverSE() {
@@ -196,11 +268,38 @@ class SoundManager {
                 osc.start(t);
                 osc.stop(t + 0.28);
             });
-        } catch (e) { }
+        } catch (e) {
+            console.warn('フィーバー効果音の再生に失敗しました:', e);
+        }
+    }
+
+    // ゲームオーバー効果音（力尽きる下降トーン）
+    playGameOverSE() {
+        if (!this.audioCtx) return;
+        try {
+            const t = this.audioCtx.currentTime;
+            const osc = this.audioCtx.createOscillator();
+            const gain = this.audioCtx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(320, t);
+            osc.frequency.exponentialRampToValueAtTime(55, t + 0.7);
+
+            gain.gain.setValueAtTime(0.35, t);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
+
+            osc.connect(gain);
+            gain.connect(this.audioCtx.destination);
+            osc.start(t);
+            osc.stop(t + 0.7);
+        } catch (e) {
+            console.warn('ゲームオーバー効果音の再生に失敗しました:', e);
+        }
     }
 }
 
 // --- 2. ノーツクラス (Note) ---
+// 1個のノーツ（方向・判定時刻・画面位置・処理状態）を保持する。
+// Note 自身はスコアを変更せず、位置更新と描画に専念する。
 class Note {
     constructor(dir, targetTime, approachDuration = 1.35) {
         this.direction = dir; // 0=←, 1=↑, 2=↓, 3=→
@@ -215,6 +314,8 @@ class Note {
         this.isVisible = false;
     }
 
+    // 現在の楽曲時刻からノーツの画面上のY座標を計算する。
+    // targetTime に近づくほど startY から targetY へ移動する。
     updatePosition(currentTime, targetY, startY) {
         // すでにヒット済みまたは物理削除対象なら非表示
         if (this.isHit || this.isDead) {
@@ -244,39 +345,21 @@ class Note {
         this.y = startY + progress * (targetY - startY);
     }
 
+    // Canvas へノーツを描画する。状態上、非表示なら何も描かない。
     draw(ctx, x, targetY) {
         if (!this.isVisible || this.isHit || this.isDead) return;
 
         // 画面いっぱいに広がる迫力の大型ノーツ (直径54px)
         const sz = 54;
         const y = this.y;
-
-        let noteColor, glowColor;
-        switch (this.direction) {
-            case 0: // ← Cyan
-                noteColor = 'rgb(0, 225, 255)';
-                glowColor = 'rgba(0, 225, 255, 0.5)';
-                break;
-            case 1: // ↑ Pink/Magenta
-                noteColor = 'rgb(255, 45, 120)';
-                glowColor = 'rgba(255, 45, 120, 0.5)';
-                break;
-            case 2: // ↓ Emerald Green
-                noteColor = 'rgb(0, 255, 136)';
-                glowColor = 'rgba(0, 255, 136, 0.5)';
-                break;
-            case 3: // → Gold Yellow
-                noteColor = 'rgb(255, 200, 20)';
-                glowColor = 'rgba(255, 200, 20, 0.5)';
-                break;
-        }
+        const style = NOTE_STYLES[this.direction] || NOTE_STYLES[0];
 
         ctx.save();
 
         // 外周グロー（判定ライン接近で拡大）
         const dist = Math.abs(y - targetY);
         const glowSize = dist < 30 ? 36 : 30;
-        ctx.fillStyle = glowColor;
+        ctx.fillStyle = style.glowColor;
         ctx.beginPath();
         ctx.arc(x, y, glowSize, 0, Math.PI * 2);
         ctx.fill();
@@ -284,7 +367,7 @@ class Note {
         // ノーツ本体のグラデーション円
         const grad = ctx.createLinearGradient(x - sz / 2, y - sz / 2, x + sz / 2, y + sz / 2);
         grad.addColorStop(0, '#ffffff');
-        grad.addColorStop(0.32, noteColor);
+        grad.addColorStop(0.32, style.noteColor);
         grad.addColorStop(1, '#0e1220');
         ctx.fillStyle = grad;
         ctx.beginPath();
@@ -340,272 +423,438 @@ class Note {
 }
 
 // --- 3. 譜面データ (Chart) ---
+// 全楽曲・全難易度 (NORMAL / HARD / EXPERT) のノーツデータを生成する。
+// 物理削除・論理削除と完全連動し、メモリ消費を最小限に抑える軽量ヘルパーで構築。
 class Chart {
-    static loadChart(songId, difficulty = 'NORMAL') {
-        if (songId === 'what_club_beat') {
-            return this.loadChartWhat(difficulty);
-        } else {
-            return this.loadChartDanceWithMe(difficulty);
+    // 単体ノーツ追加
+    static add(list, dir, time) {
+        list.push(new Note(dir, Math.round(time * 1000) / 1000));
+    }
+
+    // 複数ノーツ一括追加 (基準時刻, [方向, オフセット秒, 方向, オフセット秒, ...])
+    static addN(list, baseTime, ...pairs) {
+        for (let i = 0; i < pairs.length; i += 2) {
+            list.push(new Note(pairs[i], Math.round((baseTime + pairs[i + 1]) * 1000) / 1000));
         }
     }
 
-    // Track 1: Dance With Me (82s)
+    // 連打・トリル・階段生成ヘルパー (コード軽量化 & 超高密度パターンの精密生成)
+    static addRoll(list, startSec, count, stepSec, dirs) {
+        for (let i = 0; i < count; i++) {
+            list.push(new Note(dirs[i % dirs.length], Math.round((startSec + i * stepSec) * 1000) / 1000));
+        }
+    }
+
+    // 曲IDと難易度からノーツ配列を生成し、targetTime順にソートして返す
+    static loadChart(songId, difficulty = 'NORMAL') {
+        let notes = [];
+        if (songId === 'let_it_go') {
+            notes = this.loadChartLetItGo(difficulty);
+        } else if (songId === 'what_club_beat') {
+            notes = this.loadChartWhat(difficulty);
+        } else {
+            notes = this.loadChartDanceWithMe(difficulty);
+        }
+        return notes.sort((a, b) => a.targetTime - b.targetTime);
+    }
+
+    // =========================================================================
+    // Track 1: Dance With Me (120 BPM, 82s, 41 Bars)
+    // EXPERT テーマ: 「Vocal Sync & Technical Trill（高速トリル＆ボーカル乱打）」
+    // =========================================================================
     static loadChartDanceWithMe(difficulty) {
         const isHard = (difficulty === 'HARD');
+        const isExpert = (difficulty === 'EXPERT');
         const list = [];
         const BarSec = 2.0;
 
-        // 1. INTRO (0.0s ～ 6.0s)
-        list.push(new Note(0, 1.0));
-        list.push(new Note(3, 1.5));
-        list.push(new Note(1, 2.5));
-        list.push(new Note(2, 3.0));
-        if (isHard) list.push(new Note(3, 3.5));
-        list.push(new Note(0, 4.5));
-        list.push(new Note(1, 5.0));
-        list.push(new Note(3, 5.5));
-        if (isHard) list.push(new Note(2, 5.75));
+        // 1. INTRO (0.0s ～ 6.0s / Bars 0 ～ 2)
+        if (isExpert) {
+            this.addRoll(list, 0.75, 5, 0.125, [0, 1, 2, 3, 2]);
+            this.addRoll(list, 2.0, 7, 0.125, [0, 1, 0, 1, 2, 3, 2]);
+            this.addRoll(list, 3.75, 8, 0.125, [0, 1, 2, 3, 3, 2, 1, 0]);
+            this.addRoll(list, 5.0, 6, 0.125, [1, 2, 1, 2, 3, 0]);
+        } else {
+            this.addN(list, 0, 0, 1.0, 3, 1.5, 1, 2.5, 2, 3.0);
+            if (isHard) this.add(list, 3, 3.5);
+            this.addN(list, 0, 0, 4.5, 1, 5.0, 3, 5.5);
+            if (isHard) this.add(list, 2, 5.75);
+        }
 
-        // 2. FIRST GROOVE (6.0s ～ 14.0s)
-        for (let bar = 4; bar <= 7; bar++) {
+        // 2. FIRST GROOVE (6.0s ～ 14.0s / Bars 3 ～ 6)
+        for (let bar = 3; bar <= 6; bar++) {
             const b = bar * BarSec;
-            if (bar === 4) {
-                list.push(new Note(0, b + 0.0), new Note(3, b + 0.5), new Note(1, b + 1.0), new Note(2, b + 1.5));
-                if (isHard) list.push(new Note(0, b + 0.25), new Note(3, b + 1.25));
-            } else if (bar === 5) {
-                list.push(new Note(2, b + 0.0), new Note(1, b + 0.5), new Note(0, b + 1.0), new Note(3, b + 1.5));
-                if (isHard) list.push(new Note(1, b + 0.75), new Note(2, b + 1.25));
-            } else if (bar === 6) {
-                list.push(new Note(0, b + 0.0), new Note(1, b + 0.5), new Note(2, b + 1.0), new Note(3, b + 1.5));
-                if (isHard) list.push(new Note(0, b + 0.25), new Note(3, b + 1.75));
-            } else if (bar === 7) {
-                list.push(new Note(1, b + 0.0), new Note(2, b + 0.5), new Note(3, b + 1.0), new Note(0, b + 1.5));
-                if (isHard) list.push(new Note(1, b + 1.25), new Note(2, b + 1.75));
+            if (isExpert) {
+                this.addN(list, b, 0, 0.0, 1, 0.25, 3, 0.5, 2, 0.75, 1, 1.0);
+                if (bar % 2 === 1) {
+                    this.addRoll(list, b + 1.25, 5, 0.125, [0, 1, 0, 1, 2]);
+                } else {
+                    this.addRoll(list, b + 1.25, 5, 0.125, [3, 2, 3, 2, 1]);
+                }
+            } else {
+                if (bar === 3) {
+                    this.addN(list, b, 0, 0.0, 3, 0.5, 1, 1.0, 2, 1.5);
+                    if (isHard) this.addN(list, b, 0, 0.25, 3, 1.25);
+                } else if (bar === 4) {
+                    this.addN(list, b, 2, 0.0, 1, 0.5, 0, 1.0, 3, 1.5);
+                    if (isHard) this.addN(list, b, 1, 0.75, 2, 1.25);
+                } else if (bar === 5) {
+                    this.addN(list, b, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+                    if (isHard) this.addN(list, b, 0, 0.25, 3, 1.75);
+                } else {
+                    this.addN(list, b, 1, 0.0, 2, 0.5, 3, 1.0, 0, 1.5);
+                    if (isHard) this.addN(list, b, 1, 1.25, 2, 1.75);
+                }
             }
         }
 
-        // 3. DROP 1 (14.0s ～ 26.0s)
-        for (let bar = 8; bar <= 13; bar++) {
+        // 3. DROP 1 (14.0s ～ 26.0s / Bars 7 ～ 12)
+        for (let bar = 7; bar <= 12; bar++) {
             const b = bar * BarSec;
-            if (bar === 8) {
-                list.push(new Note(1, b + 0.0), new Note(0, b + 0.5), new Note(3, b + 1.0), new Note(2, b + 1.5));
-                if (isHard) list.push(new Note(1, b + 0.75));
-            } else if (bar === 9) {
-                list.push(new Note(0, b + 0.0), new Note(1, b + 0.5), new Note(3, b + 1.0), new Note(2, b + 1.5));
-                if (isHard) list.push(new Note(0, b + 0.25), new Note(1, b + 1.25));
-            } else if (bar === 10) {
-                list.push(new Note(3, b + 0.0), new Note(0, b + 0.5), new Note(1, b + 1.0), new Note(2, b + 1.5));
-                if (isHard) list.push(new Note(3, b + 0.25), new Note(2, b + 1.25));
-            } else if (bar === 11) {
-                list.push(new Note(2, b + 0.0), new Note(2, b + 0.5), new Note(1, b + 1.0), new Note(3, b + 1.5));
-                if (isHard) list.push(new Note(0, b + 0.75), new Note(1, b + 1.25));
-            } else if (bar === 12) {
-                list.push(new Note(0, b + 0.0), new Note(1, b + 0.5), new Note(2, b + 1.0), new Note(3, b + 1.5));
-                if (isHard) list.push(new Note(0, b + 0.25), new Note(3, b + 1.25));
-            } else if (bar === 13) {
-                list.push(new Note(1, b + 0.0), new Note(2, b + 0.5), new Note(0, b + 1.0), new Note(3, b + 1.5));
+            if (isExpert) {
+                this.addN(list, b, 1, 0.0, 0, 0.25, 2, 0.375, 3, 0.5);
+                this.addRoll(list, b + 0.625, 5, 0.125, [1, 2, 1, 0, 3]);
+                this.addN(list, b, 2, 1.25, 0, 1.375, 3, 1.5);
+                if (bar % 2 === 0) {
+                    this.addRoll(list, b + 1.625, 3, 0.125, [1, 2, 3]);
+                } else {
+                    this.addRoll(list, b + 1.625, 3, 0.125, [2, 1, 0]);
+                }
+            } else {
+                this.addN(list, b, (bar % 4), 0.0, ((bar + 1) % 4), 0.5, ((bar + 3) % 4), 1.0, ((bar + 2) % 4), 1.5);
+                if (isHard) {
+                    this.addN(list, b, (bar % 4), 0.25, ((bar + 2) % 4), 1.25);
+                }
             }
         }
 
-        // 4. INTERLUDE (26.0s ～ 42.0s)
-        for (let bar = 14; bar <= 21; bar++) {
+        // 4. VERSE & VOCAL (26.0s ～ 38.0s / Bars 13 ～ 18)
+        for (let bar = 13; bar <= 18; bar++) {
             const b = bar * BarSec;
-            let pat = [0, 1, 2, 3];
-            if (bar % 2 === 1) pat = [3, 2, 1, 0];
-            if (bar % 4 === 2) pat = [0, 3, 1, 2];
-            if (bar % 4 === 3) pat = [2, 1, 3, 0];
+            if (isExpert) {
+                this.addRoll(list, b + 0.0, 4, 0.125, [0, 1, 2, 1]);
+                this.addN(list, b, 3, 0.625, 0, 0.875, 1, 1.0, 2, 1.25);
+                this.addRoll(list, b + 1.375, 4, 0.125, [3, 2, 1, 0]);
+            } else {
+                this.addN(list, b, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+                if (isHard) this.addN(list, b, 0, 0.75, 3, 1.25);
+            }
+        }
 
-            list.push(new Note(pat[0], b + 0.0), new Note(pat[1], b + 0.5), new Note(pat[2], b + 1.0), new Note(pat[3], b + 1.5));
+        // 5. SNARE ACCELERATION BUILD-UP (38.0s ～ 42.0s / Bars 19 ～ 20)
+        if (isExpert) {
+            this.addRoll(list, 38.0, 4, 0.25, [1, 2, 1, 2]);
+            this.addRoll(list, 39.0, 6, 0.166, [0, 1, 2, 1, 2, 3]);
+            this.addRoll(list, 40.0, 16, 0.125, [0, 1, 2, 3, 0, 1, 2, 3, 3, 2, 1, 0, 0, 1, 2, 3]);
+        } else {
+            for (let i = 0; i < 8; i++) {
+                this.add(list, (i % 2 === 0 ? 1 : 2), 38.0 + i * 0.25);
+            }
             if (isHard) {
-                list.push(new Note((pat[0] + 1) % 4, b + 0.25));
-                list.push(new Note((pat[2] + 2) % 4, b + 1.25));
+                for (let i = 0; i < 8; i++) {
+                    this.add(list, (i % 4), 40.0 + i * 0.25);
+                    this.add(list, ((i + 2) % 4), 40.0 + i * 0.25 + 0.125);
+                }
+            } else {
+                for (let i = 0; i < 8; i++) {
+                    this.add(list, (i % 4), 40.0 + i * 0.25);
+                }
             }
         }
 
-        // 5. CHORUS (42.0s ～ 54.0s)
-        for (let bar = 22; bar <= 27; bar++) {
+        // 6. MAIN CLIMAX DROP 2 (42.0s ～ 66.0s / Bars 21 ～ 32)
+        for (let bar = 21; bar <= 32; bar++) {
             const b = bar * BarSec;
-            list.push(new Note(1, b + 0.0), new Note(0, b + 0.375), new Note(3, b + 0.75), new Note(2, b + 1.0), new Note(1, b + 1.5));
-            if (isHard) {
-                list.push(new Note(2, b + 0.1875), new Note(0, b + 1.25), new Note(3, b + 1.75));
+            if (isExpert) {
+                this.addN(list, b, 0, 0.0, 3, 0.125, 1, 0.25, 2, 0.375);
+                if (bar % 3 === 0) {
+                    this.addRoll(list, b + 0.5, 7, 0.125, [0, 1, 0, 1, 2, 3, 2]);
+                } else if (bar % 3 === 1) {
+                    this.addRoll(list, b + 0.5, 7, 0.125, [3, 2, 1, 0, 1, 2, 3]);
+                } else {
+                    this.addRoll(list, b + 0.5, 7, 0.125, [0, 2, 1, 3, 0, 2, 1]);
+                }
+                this.addN(list, b, 3, 1.5, 0, 1.625, 2, 1.75, 1, 1.875);
+            } else {
+                this.addN(list, b, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+                if (isHard) {
+                    this.addN(list, b, 0, 0.25, 1, 0.75, 2, 1.25, 3, 1.75);
+                }
             }
         }
 
-        // 6. BUILD-UP (54.0s ～ 58.0s)
-        const b28 = 28 * BarSec;
-        list.push(new Note(0, b28 + 0.0), new Note(1, b28 + 0.5), new Note(2, b28 + 1.0), new Note(3, b28 + 1.5));
-        const b29 = 29 * BarSec;
-        list.push(new Note(0, b29 + 0.0), new Note(1, b29 + 0.25), new Note(2, b29 + 0.5), new Note(3, b29 + 0.75),
-            new Note(0, b29 + 1.0), new Note(1, b29 + 1.125), new Note(2, b29 + 1.25), new Note(3, b29 + 1.375),
-            new Note(1, b29 + 1.5), new Note(2, b29 + 1.625), new Note(3, b29 + 1.75), new Note(1, b29 + 1.875));
-
-        // 7. MEGA DROP (58.0s ～ 78.0s)
-        for (let bar = 30; bar <= 39; bar++) {
+        // 7. OUTRO (66.0s ～ 81.0s / Bars 33 ～ 40)
+        for (let bar = 33; bar <= 39; bar++) {
             const b = bar * BarSec;
-            const mode = (bar - 30) % 4;
-            if (mode === 0) {
-                list.push(new Note(0, b + 0.0), new Note(3, b + 0.5), new Note(0, b + 1.0), new Note(3, b + 1.5));
-                if (isHard) list.push(new Note(1, b + 0.25), new Note(2, b + 0.75), new Note(1, b + 1.25), new Note(2, b + 1.75));
-            } else if (mode === 1) {
-                list.push(new Note(1, b + 0.0), new Note(2, b + 0.5), new Note(1, b + 1.0), new Note(2, b + 1.5));
-                if (isHard) list.push(new Note(0, b + 0.25), new Note(3, b + 0.75), new Note(0, b + 1.25), new Note(3, b + 1.75));
-            } else if (mode === 2) {
-                list.push(new Note(0, b + 0.0), new Note(1, b + 0.5), new Note(3, b + 1.0), new Note(2, b + 1.5));
-                if (isHard) list.push(new Note(2, b + 0.25), new Note(3, b + 0.75), new Note(1, b + 1.25), new Note(0, b + 1.75));
-            } else if (mode === 3) {
-                list.push(new Note(0, b + 0.0), new Note(3, b + 0.25), new Note(1, b + 0.5), new Note(2, b + 0.75),
-                    new Note(1, b + 1.0), new Note(2, b + 1.25), new Note(0, b + 1.5), new Note(3, b + 1.75));
+            if (isExpert) {
+                this.addRoll(list, b + 0.0, 6, 0.125, [0, 1, 2, 3, 2, 1]);
+                this.addRoll(list, b + 1.0, 6, 0.125, [3, 2, 1, 0, 1, 2]);
+            } else {
+                this.addN(list, b, 0, 0.0, 2, 0.5, 1, 1.0, 3, 1.5);
+                if (isHard) this.addN(list, b, 1, 0.25, 2, 1.25);
             }
         }
+        this.add(list, 1, 80.5);
+        if (isExpert) this.addN(list, 80.0, 0, 0.625, 2, 0.75, 3, 0.875);
 
-        // 8. OUTRO (78.0s ～ 80.5s)
-        list.push(new Note(0, 78.0), new Note(1, 78.5), new Note(2, 79.0), new Note(3, 79.5));
-        list.push(new Note(1, 80.0));
-
-        list.sort((a, b) => a.targetTime - b.targetTime);
         return list;
     }
 
-    // Track 2: What! (Club Beat) (132s)
+    // =========================================================================
+    // Track 2: What! (Club Beat) (120 BPM, 132s, 66 Bars)
+    // EXPERT テーマ: 「Heavy Bass Stamina & Swing Cut（重低音スタミナ＆スウィング連打）」
+    // =========================================================================
     static loadChartWhat(difficulty) {
         const isHard = (difficulty === 'HARD');
+        const isExpert = (difficulty === 'EXPERT');
         const list = [];
         const BarSec = 2.0;
 
-        // 1. INTRO SCRATCH & BEAT IN (0.0s ～ 18.0s / Bar 1 ～ 9)
-        // 「What!」の掛け声が 7.0s, 11.5s, 17.5s
-        list.push(new Note(0, 2.0));
-        list.push(new Note(3, 3.0));
-        list.push(new Note(1, 4.0));
-        list.push(new Note(2, 5.0));
-
-        // Bar 3 & 4 (6.0s ～ 10.0s) - 7.0s に「What!」
-        list.push(new Note(0, 6.0));
-        list.push(new Note(1, 6.5));
-        list.push(new Note(1, 7.0)); // ★ What!
-        list.push(new Note(2, 7.5));
-        list.push(new Note(3, 8.0));
-        list.push(new Note(0, 9.0));
-        if (isHard) {
-            list.push(new Note(3, 6.75), new Note(2, 8.5), new Note(1, 9.5));
+        // 1. INTRO SCRATCH & BEAT IN (0.0s ～ 18.0s / Bars 0 ～ 8)
+        if (isExpert) {
+            this.addRoll(list, 1.5, 5, 0.125, [0, 1, 2, 1, 0]);
+            this.addRoll(list, 3.5, 5, 0.125, [3, 2, 1, 2, 3]);
+            this.addRoll(list, 5.5, 5, 0.125, [0, 1, 2, 3, 1]);
+            // 7.0s: 「What!」
+            this.addRoll(list, 6.75, 6, 0.125, [0, 3, 0, 3, 1, 2]);
+            this.addRoll(list, 9.5, 5, 0.125, [2, 1, 0, 1, 2]);
+            // 11.5s: 「What!」
+            this.addRoll(list, 11.25, 6, 0.125, [3, 0, 3, 0, 2, 1]);
+            this.addRoll(list, 13.5, 6, 0.125, [0, 1, 2, 3, 2, 1]);
+            this.addRoll(list, 15.5, 6, 0.125, [3, 2, 1, 0, 1, 2]);
+            // 17.5s: 「What!」
+            this.addRoll(list, 17.25, 6, 0.125, [0, 3, 1, 2, 0, 3]);
+        } else {
+            this.addN(list, 0, 0, 2.0, 3, 3.0, 1, 4.0, 2, 5.0, 0, 6.0, 1, 6.5, 1, 7.0);
+            if (isHard) this.addN(list, 0, 2, 2.5, 1, 3.5, 0, 4.5, 3, 5.5, 0, 6.75, 2, 7.25);
+            this.addN(list, 8, 2, 0.0, 3, 0.5, 0, 1.0, 2, 1.5);
+            this.addN(list, 10, 1, 0.0, 1, 0.5, 2, 1.0, 1, 1.5);
+            if (isHard) this.addN(list, 10, 0, 0.25, 3, 0.75, 2, 1.25);
+            this.addN(list, 12, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+            this.addN(list, 14, 0, 0.0, 3, 0.5, 1, 1.0, 2, 1.5);
+            this.addN(list, 16, 2, 0.0, 1, 0.5, 0, 1.0, 3, 1.5);
+            if (isHard) this.addN(list, 16, 1, 0.25, 2, 0.75, 0, 1.25, 3, 1.75);
         }
 
-        // Bar 5 & 6 (10.0s ～ 14.0s) - 11.5s に「What!」
-        list.push(new Note(2, 10.0));
-        list.push(new Note(3, 10.5));
-        list.push(new Note(0, 11.0));
-        list.push(new Note(1, 11.5)); // ★ What!
-        list.push(new Note(2, 12.0));
-        list.push(new Note(3, 13.0));
-
-        // Bar 7 & 8 (14.0s ～ 18.0s) - ドロップ前のビルドアップ＆ 17.5s「What!」
-        list.push(new Note(0, 14.0));
-        list.push(new Note(1, 14.5));
-        list.push(new Note(2, 15.0));
-        list.push(new Note(3, 15.5));
-        list.push(new Note(0, 16.0));
-        list.push(new Note(1, 16.5));
-        list.push(new Note(2, 17.0));
-        list.push(new Note(1, 17.5)); // ★ What! ドロップ直前！
-        if (isHard) {
-            list.push(new Note(3, 17.75));
-        }
-
-        // 2. MAIN DROP 1 (18.0s ～ 34.0s / Bar 10 ～ 17)
-        // 重低音キック炸裂！25.5s & 33.5s に「What!」
-        for (let bar = 10; bar <= 17; bar++) {
+        // 2. CLUB DROP 1 (18.0s ～ 34.0s / Bars 9 ～ 16)
+        for (let bar = 9; bar <= 16; bar++) {
             const b = bar * BarSec;
-            if (bar === 13) { // 24.0s ～ 26.0s (25.5s What!)
-                list.push(new Note(0, b + 0.0), new Note(3, b + 0.5), new Note(2, b + 1.0), new Note(1, b + 1.5));
-            } else if (bar === 17) { // 32.0s ～ 34.0s (33.5s What!)
-                list.push(new Note(2, b + 0.0), new Note(1, b + 0.5), new Note(0, b + 1.0), new Note(1, b + 1.5));
+            if (isExpert) {
+                this.addN(list, b, 0, 0.0, 3, 0.25, 1, 0.375, 2, 0.5);
+                this.addRoll(list, b + 0.625, 6, 0.125, [0, 1, 2, 3, 2, 1]);
+                this.addN(list, b, 0, 1.5, 3, 1.625, 1, 1.75, 2, 1.875);
             } else {
-                const p = (bar % 2 === 0) ? [0, 1, 2, 3] : [3, 2, 1, 0];
-                list.push(new Note(p[0], b + 0.0), new Note(p[1], b + 0.5), new Note(p[2], b + 1.0), new Note(p[3], b + 1.5));
+                this.addN(list, b, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+                if (isHard) {
+                    this.addN(list, b, 0, 0.25, 2, 0.75, 1, 1.25);
+                }
+            }
+        }
+
+        // 3. BRASS & FUNKY SECTION (34.0s ～ 50.0s / Bars 17 ～ 24)
+        for (let bar = 17; bar <= 24; bar++) {
+            const b = bar * BarSec;
+            if (isExpert) {
+                this.addRoll(list, b + 0.0, 4, 0.125, [1, 2, 1, 0]);
+                this.addN(list, b, 3, 0.625, 1, 0.75, 0, 1.0, 2, 1.125);
+                this.addRoll(list, b + 1.25, 5, 0.125, [3, 2, 1, 0, 2]);
+            } else {
+                this.addN(list, b, 1, 0.0, 2, 0.5, 0, 1.0, 3, 1.5);
+                if (isHard) this.addN(list, b, 1, 0.25, 3, 1.25);
+            }
+        }
+
+        // 4. MID BREAKDOWN (50.0s ～ 66.0s / Bars 25 ～ 32)
+        for (let bar = 25; bar <= 32; bar++) {
+            const b = bar * BarSec;
+            if (isExpert) {
+                this.addRoll(list, b + 0.0, 5, 0.125, [0, 2, 1, 3, 1]);
+                this.addRoll(list, b + 0.875, 5, 0.125, [3, 1, 2, 0, 2]);
+                this.addN(list, b, 1, 1.625, 2, 1.75, 0, 1.875);
+            } else {
+                this.addN(list, b, 0, 0.0, 2, 0.5, 1, 1.0, 3, 1.5);
+                if (isHard) this.addN(list, b, 0, 0.75, 3, 1.25);
+            }
+        }
+
+        // 5. MEGA BUILD-UP (66.0s ～ 74.0s / Bars 33 ～ 36)
+        if (isExpert) {
+            this.addRoll(list, 66.0, 8, 0.25, [0, 3, 1, 2, 0, 3, 1, 2]);
+            this.addRoll(list, 68.0, 8, 0.166, [1, 2, 1, 2, 0, 3, 0, 3]);
+            this.addRoll(list, 70.0, 24, 0.125, [0, 1, 2, 3, 0, 1, 2, 3, 3, 2, 1, 0, 3, 2, 1, 0, 0, 2, 1, 3, 0, 2, 1, 3]);
+        } else {
+            for (let i = 0; i < 16; i++) {
+                this.add(list, (i % 4), 66.0 + i * 0.5);
+                if (isHard && i >= 8) this.add(list, ((i + 2) % 4), 66.0 + i * 0.5 + 0.25);
+            }
+        }
+
+        // 6. SUPER DROP 2 (74.0s ～ 102.0s / Bars 37 ～ 50)
+        for (let bar = 37; bar <= 50; bar++) {
+            const b = bar * BarSec;
+            if (isExpert) {
+                this.addN(list, b, 0, 0.0, 1, 0.125, 2, 0.25, 3, 0.375);
+                if (bar % 2 === 0) {
+                    this.addRoll(list, b + 0.5, 8, 0.125, [0, 1, 0, 1, 2, 3, 2, 3]);
+                } else {
+                    this.addRoll(list, b + 0.5, 8, 0.125, [3, 2, 1, 0, 1, 2, 3, 2]);
+                }
+                this.addN(list, b, 1, 1.625, 0, 1.75, 3, 1.875);
+            } else {
+                this.addN(list, b, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+                if (isHard) this.addN(list, b, 0, 0.25, 1, 0.75, 2, 1.25, 3, 1.75);
+            }
+        }
+
+        // 7. FINAL STRETCH & OUTRO (102.0s ～ 131.0s / Bars 51 ～ 65)
+        for (let bar = 51; bar <= 64; bar++) {
+            const b = bar * BarSec;
+            if (isExpert) {
+                this.addRoll(list, b + 0.0, 6, 0.125, [0, 3, 1, 2, 0, 3]);
+                this.addRoll(list, b + 0.875, 6, 0.125, [3, 0, 2, 1, 3, 0]);
+                this.addN(list, b, 1, 1.75, 2, 1.875);
+            } else {
+                this.addN(list, b, 0, 0.0, 3, 0.5, 1, 1.0, 2, 1.5);
+                if (isHard) this.addN(list, b, 0, 0.25, 2, 1.25);
+            }
+        }
+        this.add(list, 1, 130.0);
+        if (isExpert) this.addRoll(list, 130.25, 4, 0.125, [0, 3, 1, 2]);
+
+        return list;
+    }
+
+    // =========================================================================
+    // Track 3: Let It Go (120 BPM, 88s, 44 Bars)
+    // EXPERT テーマ: 「Melodic Future Rush & Emotional Drop（旋律的超連打＆フューチャードロップ）」
+    // =========================================================================
+    static loadChartLetItGo(difficulty) {
+        const isHard = (difficulty === 'HARD');
+        const isExpert = (difficulty === 'EXPERT');
+        const list = [];
+        const BarSec = 2.0;
+
+        // 1. INTRO & VOCALS (0.0s ～ 16.0s / Bars 0 ～ 7)
+        if (isExpert) {
+            this.addRoll(list, 1.0, 6, 0.125, [1, 2, 1, 2, 3, 0]);
+            this.addRoll(list, 2.5, 6, 0.125, [0, 1, 2, 3, 2, 1]);
+            // 4.0s: "These eyes"
+            this.addRoll(list, 4.0, 7, 0.125, [0, 1, 2, 3, 2, 1, 0]);
+            this.addRoll(list, 6.0, 7, 0.125, [3, 2, 1, 0, 1, 2, 3]);
+            // 8.0s: "Oh baby"
+            this.addRoll(list, 8.0, 6, 0.125, [0, 2, 1, 3, 1, 2]);
+            this.addRoll(list, 10.0, 6, 0.125, [3, 1, 2, 0, 2, 1]);
+            // 12.0s: "Hard to let it go"
+            this.addRoll(list, 12.0, 8, 0.125, [0, 1, 2, 3, 0, 1, 2, 3]);
+            this.addRoll(list, 14.0, 12, 0.125, [3, 2, 1, 0, 3, 2, 1, 0, 1, 2, 1, 2]);
+        } else {
+            this.addN(list, 0, 1, 1.0, 2, 2.0, 0, 3.0, 3, 3.5);
+            if (isHard) this.addN(list, 0, 1, 2.5, 2, 3.75);
+            this.addN(list, 4, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+            if (isHard) this.addN(list, 4, 1, 1.25, 2, 1.75);
+            this.addN(list, 6, 3, 0.0, 2, 0.5, 1, 1.0, 0, 1.5);
+            this.addN(list, 8, 0, 0.0, 3, 0.5, 1, 1.0, 2, 1.5);
+            if (isHard) this.addN(list, 8, 0, 0.25, 3, 0.75);
+            this.addN(list, 10, 2, 0.0, 1, 0.5, 0, 1.0, 3, 1.5);
+            this.addN(list, 12, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+            if (isHard) this.addN(list, 12, 0, 0.25, 3, 1.25);
+            this.addN(list, 14, 1, 0.0, 2, 0.5, 3, 1.0, 0, 1.5);
+            if (isHard) this.addN(list, 14, 1, 0.75, 2, 1.25, 0, 1.75);
+        }
+
+        // 2. FUTURE BASS DROP 1 (16.0s ～ 36.0s / Bars 8 ～ 17)
+        for (let bar = 8; bar <= 17; bar++) {
+            const b = bar * BarSec;
+            if (isExpert) {
+                this.addN(list, b, 0, 0.0, 3, 0.125, 1, 0.25, 2, 0.375);
+                if (bar % 2 === 0) {
+                    this.addRoll(list, b + 0.5, 8, 0.125, [0, 2, 0, 2, 1, 3, 1, 3]);
+                } else {
+                    this.addRoll(list, b + 0.5, 8, 0.125, [0, 1, 2, 3, 2, 1, 0, 2]);
+                }
+                this.addN(list, b, 3, 1.625, 1, 1.75, 0, 1.875);
+            } else {
+                this.addN(list, b, (bar % 4), 0.0, ((bar + 1) % 4), 0.5, ((bar + 2) % 4), 1.0, ((bar + 3) % 4), 1.5);
+                if (isHard) this.addN(list, b, (bar % 4), 0.25, ((bar + 2) % 4), 1.25);
+            }
+        }
+
+        // 3. BREAKDOWN & VOCAL SOLO (36.0s ～ 48.0s / Bars 18 ～ 23)
+        for (let bar = 18; bar <= 23; bar++) {
+            const b = bar * BarSec;
+            if (isExpert) {
+                this.addRoll(list, b + 0.0, 5, 0.125, [0, 1, 2, 1, 0]);
+                this.addN(list, b, 3, 0.75, 2, 1.0, 1, 1.25);
+                this.addRoll(list, b + 1.375, 4, 0.125, [3, 2, 1, 0]);
+            } else {
+                this.addN(list, b, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+                if (isHard) this.addN(list, b, 1, 0.25, 2, 1.25);
+            }
+        }
+
+        // 4. DRAMATIC SNARE BUILD-UP (48.0s ～ 56.0s / Bars 24 ～ 27)
+        if (isExpert) {
+            this.addRoll(list, 48.0, 8, 0.25, [1, 2, 1, 2, 0, 3, 0, 3]);
+            this.addRoll(list, 50.0, 8, 0.166, [0, 1, 2, 1, 2, 3, 2, 1]);
+            this.addRoll(list, 52.0, 24, 0.125, [0, 1, 2, 3, 0, 1, 2, 3, 3, 2, 1, 0, 3, 2, 1, 0, 0, 2, 1, 3, 0, 2, 1, 3]);
+        } else {
+            for (let i = 0; i < 8; i++) {
+                this.add(list, (i % 2 === 0 ? 1 : 2), 48.0 + i * 0.25);
             }
             if (isHard) {
-                list.push(new Note((bar % 4), b + 0.25), new Note(((bar + 2) % 4), b + 1.25));
+                for (let i = 0; i < 16; i++) {
+                    this.add(list, (i % 4), 50.0 + i * 0.25);
+                    this.add(list, ((i + 2) % 4), 50.0 + i * 0.25 + 0.125);
+                }
+            } else {
+                for (let i = 0; i < 16; i++) {
+                    this.add(list, (i % 4), 50.0 + i * 0.25);
+                }
             }
         }
 
-        // 3. GROOVE & SYNCOPATION (34.0s ～ 50.0s / Bar 18 ～ 25)
-        // 42.5s「What!」
-        for (let bar = 18; bar <= 25; bar++) {
+        // 5. FINAL SUPER DROP (56.0s ～ 76.0s / Bars 28 ～ 37)
+        for (let bar = 28; bar <= 37; bar++) {
             const b = bar * BarSec;
-            list.push(new Note(1, b + 0.0), new Note(0, b + 0.5), new Note(3, b + 1.0), new Note(2, b + 1.5));
-            if (bar === 22) {
-                list.push(new Note(1, b + 0.5)); // 42.5s What!
-            }
-            if (isHard) {
-                list.push(new Note(0, b + 0.25), new Note(3, b + 0.75), new Note(2, b + 1.25));
+            if (isExpert) {
+                this.addN(list, b, 0, 0.0, 1, 0.125, 2, 0.25, 3, 0.375);
+                if (bar % 3 === 0) {
+                    this.addRoll(list, b + 0.5, 8, 0.125, [0, 1, 0, 1, 2, 3, 2, 3]);
+                } else if (bar % 3 === 1) {
+                    this.addRoll(list, b + 0.5, 8, 0.125, [3, 2, 1, 0, 1, 2, 3, 0]);
+                } else {
+                    this.addRoll(list, b + 0.5, 8, 0.125, [0, 3, 1, 2, 0, 3, 1, 2]);
+                }
+                this.addN(list, b, 2, 1.625, 1, 1.75, 0, 1.875);
+            } else {
+                this.addN(list, b, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+                if (isHard) this.addN(list, b, 0, 0.25, 1, 0.75, 2, 1.25, 3, 1.75);
             }
         }
 
-        // 4. VOCAL CLIMAX 1 (50.0s ～ 66.0s / Bar 26 ～ 33)
-        // 51.5s, 56.5s, 62.5s, 65.5s「What!」シャウトラッシュ！
-        for (let bar = 26; bar <= 33; bar++) {
+        // 6. EMOTIONAL OUTRO (76.0s ～ 87.0s / Bars 38 ～ 43)
+        for (let bar = 38; bar <= 42; bar++) {
             const b = bar * BarSec;
-            list.push(new Note(1, b + 0.0), new Note(0, b + 0.375), new Note(3, b + 0.75), new Note(2, b + 1.0), new Note(1, b + 1.5));
-            if (isHard) {
-                list.push(new Note(2, b + 0.1875), new Note(0, b + 1.25), new Note(3, b + 1.75));
+            if (isExpert) {
+                this.addRoll(list, b + 0.0, 6, 0.125, [0, 1, 2, 3, 2, 1]);
+                this.addRoll(list, b + 1.0, 6, 0.125, [3, 2, 1, 0, 1, 2]);
+            } else {
+                this.addN(list, b, 0, 0.0, 1, 0.5, 2, 1.0, 3, 1.5);
+                if (isHard) this.addN(list, b, 1, 0.25, 2, 1.25);
             }
         }
 
-        // 5. BREAK & ROLLS (66.0s ～ 74.0s / Bar 34 ～ 37)
-        // ドラムロール
-        for (let bar = 34; bar <= 36; bar++) {
-            const b = bar * BarSec;
-            list.push(new Note(0, b + 0.0), new Note(1, b + 0.5), new Note(2, b + 1.0), new Note(3, b + 1.5));
-            if (isHard || bar === 36) {
-                list.push(new Note(1, b + 0.25), new Note(2, b + 0.75), new Note(3, b + 1.25), new Note(0, b + 1.75));
-            }
-        }
-        const b37 = 37 * BarSec; // 72.0s ～ 74.0s
-        list.push(new Note(0, b37 + 0.0), new Note(1, b37 + 0.25), new Note(2, b37 + 0.5), new Note(3, b37 + 0.75),
-            new Note(0, b37 + 1.0), new Note(1, b37 + 1.125), new Note(2, b37 + 1.25), new Note(3, b37 + 1.375),
-            new Note(1, b37 + 1.5), new Note(2, b37 + 1.625), new Note(3, b37 + 1.75), new Note(1, b37 + 1.875));
+        // 86.0s & 86.5s: ラストキメ！
+        this.addN(list, 86.0, 0, 0.0, 3, 0.25, 1, 0.5);
+        if (isExpert) this.addN(list, 86.0, 2, 0.125, 0, 0.375);
 
-        // 6. MEGA DROP / CLIMAX FEVER (74.0s ～ 106.0s / Bar 38 ～ 53)
-        // 激熱ダンスパート！
-        for (let bar = 38; bar <= 53; bar++) {
-            const b = bar * BarSec;
-            const mode = (bar - 38) % 4;
-            if (mode === 0) {
-                list.push(new Note(0, b + 0.0), new Note(3, b + 0.5), new Note(0, b + 1.0), new Note(3, b + 1.5));
-                if (isHard) list.push(new Note(1, b + 0.25), new Note(2, b + 0.75), new Note(1, b + 1.25), new Note(2, b + 1.75));
-            } else if (mode === 1) {
-                list.push(new Note(1, b + 0.0), new Note(2, b + 0.5), new Note(1, b + 1.0), new Note(2, b + 1.5));
-                if (isHard) list.push(new Note(0, b + 0.25), new Note(3, b + 0.75), new Note(0, b + 1.25), new Note(3, b + 1.75));
-            } else if (mode === 2) {
-                list.push(new Note(0, b + 0.0), new Note(1, b + 0.5), new Note(3, b + 1.0), new Note(2, b + 1.5));
-                if (isHard) list.push(new Note(2, b + 0.25), new Note(3, b + 0.75), new Note(1, b + 1.25), new Note(0, b + 1.75));
-            } else if (mode === 3) {
-                list.push(new Note(0, b + 0.0), new Note(3, b + 0.25), new Note(1, b + 0.5), new Note(2, b + 0.75),
-                    new Note(1, b + 1.0), new Note(2, b + 1.25), new Note(0, b + 1.5), new Note(3, b + 1.75));
-            }
-        }
-
-        // 7. EXTENDED OUTRO (106.0s ～ 126.0s / Bar 54 ～ 63)
-        for (let bar = 54; bar <= 63; bar++) {
-            const b = bar * BarSec;
-            list.push(new Note(0, b + 0.0), new Note(1, b + 0.5), new Note(2, b + 1.0), new Note(3, b + 1.5));
-            if (isHard && bar % 2 === 1) {
-                list.push(new Note(1, b + 0.25), new Note(2, b + 0.75), new Note(3, b + 1.25));
-            }
-        }
-
-        // 8. FINAL STROKE (126.0s ～ 130.0s / Bar 64 ～ 65)
-        list.push(new Note(0, 126.0), new Note(3, 126.5), new Note(1, 127.0), new Note(2, 127.5));
-        list.push(new Note(0, 128.0), new Note(1, 128.5), new Note(2, 129.0));
-        // ★ FINAL NOTE (天を指すラストキメ！)
-        list.push(new Note(1, 129.5));
-
-        list.sort((a, b) => a.targetTime - b.targetTime);
         return list;
     }
 }
 
 // --- 4. 馬クラス (Horse) ---
+// 馬キャラクターの位置・色・姿勢・ダンス状態・アニメーションを管理する。
+// draw 系メソッドは見た目だけを担当し、ゲームの得点処理には関与しない。
 class Horse {
     constructor(x, y, options = {}) {
         this.x = x;
@@ -632,6 +881,8 @@ class Horse {
         this.moveTimer = duration;
     }
 
+    // 毎フレーム呼び出す更新処理。立ち姿への補間、ビートの跳ね、
+    // ダンス動作の残り時間を更新する。
     update(songBeatProgress = 0.0) {
         this.animTick++;
 
@@ -648,6 +899,7 @@ class Horse {
         }
     }
 
+    // 姿勢に応じて四足歩行または仁王立ちの描画処理を選択する。
     draw(ctx) {
         ctx.save();
         if (this.scale !== 1.0) {
@@ -734,7 +986,7 @@ class Horse {
 
         ctx.fillStyle = '#32cd32';
         ctx.font = 'bold 12px "Meiryo UI", sans-serif';
-        ctx.fillText('🌱 ハムハム...', x + 75, y - 95);
+        ctx.fillText('?? ハムハム...', x + 75, y - 95);
     }
 
     drawNioStanding(ctx, t) {
@@ -967,6 +1219,8 @@ class Horse {
 }
 
 // --- 5. メインゲームエンジン (GameEngine) ---
+// ゲーム全体の司令塔。入力・状態遷移・譜面判定・スコア・更新・描画を統括する。
+// state は SELECT / PLAYING / PAUSED / RESULT のいずれかを取る。
 class GameEngine {
     constructor() {
         this.canvas = document.getElementById('gameCanvas');
@@ -1013,6 +1267,12 @@ class GameEngine {
         this.countGood = 0;
         this.countMiss = 0;
 
+        // ライフシステム (最大100%, 0%でゲームオーバー)
+        this.maxLife = 100;
+        this.life = 100;
+        this.displayLife = 100;
+        this.damageFlashTimer = 0;
+
         // フィーバー
         this.feverGauge = 0;
         this.isFeverTime = false;
@@ -1039,6 +1299,8 @@ class GameEngine {
         return SONGS[this.selectedSongIndex];
     }
 
+    // キーボードとポインター（マウス・タッチ）のイベントを登録する。
+    // ゲームインスタンス生成時に一度だけ登録する。
     setupEventListeners() {
         window.addEventListener('keydown', (e) => this.handleKeyDown(e));
 
@@ -1051,41 +1313,47 @@ class GameEngine {
             const clickY = (e.clientY - rect.top) * scaleY;
 
             if (this.state === 'SELECT') {
-                // 曲カードクリック判定 (x: 40～440, y: 120～245 / 265～390)
+                // 3曲カードクリック判定 (カード高さ96, 間隔108)
                 const cardW = 400;
-                const cardH = 125;
-                const c1X = 40; const c1Y = 120;
-                const c2X = 40; const c2Y = 265;
+                const cardH = 96;
+                const startY = 100;
+                const gap = 108;
 
-                if (clickX >= c1X && clickX <= c1X + cardW && clickY >= c1Y && clickY <= c1Y + cardH) {
-                    if (this.selectedSongIndex === 0) {
-                        this.startGame();
-                    } else {
-                        this.selectedSongIndex = 0;
-                        this.sound.playHitSE('GREAT');
+                for (let i = 0; i < SONGS.length; i++) {
+                    const cy = startY + i * gap;
+                    if (clickX >= 40 && clickX <= 40 + cardW && clickY >= cy && clickY <= cy + cardH) {
+                        if (this.selectedSongIndex === i) {
+                            this.startGame();
+                        } else {
+                            this.selectedSongIndex = i;
+                            this.sound.playHitSE('GREAT');
+                        }
+                        return;
                     }
-                    return;
-                }
-                if (clickX >= c2X && clickX <= c2X + cardW && clickY >= c2Y && clickY <= c2Y + cardH) {
-                    if (this.selectedSongIndex === 1) {
-                        this.startGame();
-                    } else {
-                        this.selectedSongIndex = 1;
-                        this.sound.playHitSE('GREAT');
-                    }
-                    return;
                 }
 
                 // 難易度切り替えボタン領域 (x: 40～440, y: 430～480)
                 if (clickX >= 40 && clickX <= 440 && clickY >= 430 && clickY <= 480) {
-                    this.difficulty = (this.difficulty === 'NORMAL') ? 'HARD' : 'NORMAL';
-                    this.sound.playHitSE('GREAT');
+                    this.cycleDifficulty(1);
                     return;
                 }
 
-                // STARTボタン領域 (x: 40～440, y: 495～545)
-                if (clickX >= 40 && clickX <= 440 && clickY >= 495 && clickY <= 545) {
+                // STARTボタン領域 (x: 40～440, y: 495～550)
+                if (clickX >= 40 && clickX <= 440 && clickY >= 495 && clickY <= 550) {
                     this.startGame();
+                    return;
+                }
+
+            } else if (this.state === 'GAMEOVER') {
+                const bx = 300; const bw = 380; const bh = 50;
+                // 1. リトライ (y: 275)
+                if (clickX >= bx && clickX <= bx + bw && clickY >= 275 && clickY <= 275 + bh) {
+                    this.startGame();
+                    return;
+                }
+                // 2. 曲選択に戻る (y: 345)
+                if (clickX >= bx && clickX <= bx + bw && clickY >= 345 && clickY <= 345 + bh) {
+                    this.returnToSelect();
                     return;
                 }
 
@@ -1136,20 +1404,42 @@ class GameEngine {
         });
     }
 
+    // 難易度を循環切り替えする共通メソッド (コード共通化 & 保守性向上)
+    // dir: +1 で進む (NORMAL -> HARD -> EXPERT), -1 で戻る
+    cycleDifficulty(dir = 1) {
+        const curIdx = DIFFICULTIES.indexOf(this.difficulty);
+        const nextIdx = (curIdx + dir + DIFFICULTIES.length) % DIFFICULTIES.length;
+        this.difficulty = DIFFICULTIES[nextIdx];
+        this.sound.playHitSE('GREAT');
+    }
+
+    // キー入力を現在のゲーム状態に応じて処理する。
+    // e.code は物理キー位置、e.key は入力文字を表す。
     handleKeyDown(e) {
         const key = e.key.toUpperCase();
 
         if (this.state === 'SELECT') {
-            if (e.code === 'ArrowUp' || e.code === 'ArrowDown' || key === 'W' || key === 'S') {
-                // 曲切り替え
-                this.selectedSongIndex = (this.selectedSongIndex === 0) ? 1 : 0;
+            if (e.code === 'ArrowUp' || key === 'W') {
+                this.selectedSongIndex = (this.selectedSongIndex - 1 + SONGS.length) % SONGS.length;
                 this.sound.playHitSE('GREAT');
-            } else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || key === 'A' || key === 'D') {
-                // 難易度切り替え
-                this.difficulty = (this.difficulty === 'NORMAL') ? 'HARD' : 'NORMAL';
+            } else if (e.code === 'ArrowDown' || key === 'S') {
+                this.selectedSongIndex = (this.selectedSongIndex + 1) % SONGS.length;
                 this.sound.playHitSE('GREAT');
+            } else if (e.code === 'ArrowLeft' || key === 'A') {
+                this.cycleDifficulty(-1);
+            } else if (e.code === 'ArrowRight' || key === 'D') {
+                this.cycleDifficulty(1);
             } else if (e.code === 'Space' || e.code === 'Enter') {
                 this.startGame();
+            }
+            return;
+        }
+
+        if (this.state === 'GAMEOVER') {
+            if (e.code === 'Space' || key === 'R' || e.code === 'Enter') {
+                this.startGame();
+            } else if (e.code === 'Escape' || e.code === 'Backspace' || key === 'Q') {
+                this.returnToSelect();
             }
             return;
         }
@@ -1191,7 +1481,7 @@ class GameEngine {
                 return;
             }
 
-            if ((e.code === 'Space' || key === 'F') && this.feverGauge >= 100) {
+            if (e.code === 'Space' && this.feverGauge >= 100) {
                 e.preventDefault();
                 this.startFeverMode();
                 return;
@@ -1209,10 +1499,10 @@ class GameEngine {
             }
 
             let dir = -1;
-            if (e.code === 'ArrowLeft' || key === 'A') dir = 0;
-            else if (e.code === 'ArrowUp' || key === 'W') dir = 1;
-            else if (e.code === 'ArrowDown' || key === 'S') dir = 2;
-            else if (e.code === 'ArrowRight' || key === 'D') dir = 3;
+            if (e.code === 'ArrowLeft' || key === 'D' || e.code === 'KeyD') dir = 0;
+            else if (e.code === 'ArrowUp' || key === 'F' || e.code === 'KeyF') dir = 1;
+            else if (e.code === 'ArrowDown' || key === 'J' || e.code === 'KeyJ') dir = 2;
+            else if (e.code === 'ArrowRight' || key === 'K' || e.code === 'KeyK') dir = 3;
 
             if (dir >= 0) {
                 e.preventDefault();
@@ -1222,6 +1512,7 @@ class GameEngine {
         }
     }
 
+    // BGM を停止し、キャラクター位置と状態を選曲画面用に戻す。
     returnToSelect() {
         this.sound.stopBgm();
         this.mainHorse.isStoodUp = false;
@@ -1234,6 +1525,8 @@ class GameEngine {
         this.state = 'SELECT';
     }
 
+    // 選択中の曲・難易度でゲームを初期化して開始する。
+    // リトライ時もこのメソッドを通るため、スコアやノーツを必ず作り直す。
     startGame() {
         const song = this.currentSong;
         this.sound.stopBgm();
@@ -1264,13 +1557,21 @@ class GameEngine {
         this.hasCleared = false;
         this.clearWaitTimer = 0;
 
+        // ライフシステムの初期化 (最大100)
+        this.life = this.maxLife;
+        this.displayLife = this.maxLife;
+        this.damageFlashTimer = 0;
+
         this.state = 'PLAYING';
-        this.judgeText = `🔥 START: ${song.title}!`;
+        this.judgeText = `?? START: ${song.title}!`;
         this.judgeColor = '#ffd700';
         this.judgeAlpha = 1.0;
         this.judgeScale = 1.2;
     }
 
+    // 入力方向と一致するノーツのうち、判定時刻との差が最小のものを探す。
+    // 判定幅：PERFECT 55ms以内、GREAT 110ms以内、それ以外はGOOD（170ms以内）。
+    // candidate が見つからなければ空打ち演出のみを行う。
     checkHit(dir) {
         const curTime = this.sound.currentTime;
         let candidate = null;
@@ -1311,6 +1612,10 @@ class GameEngine {
             candidate.isVisible = false;
             candidate.hitDiffSec = bestDiff;
 
+            const diffCfg = DIFFICULTY_CONFIG[this.difficulty] || DIFFICULTY_CONFIG.NORMAL;
+            const recCfg = diffCfg.lifeRecovery;
+            const fvMult = this.isFeverTime ? 1.5 : 1.0;
+
             if (minDiffAbs <= 0.055) {
                 candidate.hitRating = 'PERFECT';
                 this.countPerfect++;
@@ -1318,8 +1623,10 @@ class GameEngine {
                 if (this.combo > this.maxCombo) this.maxCombo = this.combo;
                 this.score += Math.floor(1000 * (1.0 + this.combo * 0.05));
                 this.feverGauge = Math.min(100, this.feverGauge + 6);
+                // ライフ回復 (難易度別設定 & フィーバー時は1.5倍ボーナス)
+                this.life = Math.min(this.maxLife, this.life + recCfg.perfect * fvMult);
 
-                this.judgeText = '🔥 PERFECT!! ヒヒィーーン！';
+                this.judgeText = '✨ PERFECT!! ヒヒィーーン！';
                 this.judgeColor = '#ffd700';
                 this.judgeAlpha = 1.0;
                 this.judgeScale = 1.35;
@@ -1333,8 +1640,10 @@ class GameEngine {
                 if (this.combo > this.maxCombo) this.maxCombo = this.combo;
                 this.score += Math.floor(600 * (1.0 + this.combo * 0.03));
                 this.feverGauge = Math.min(100, this.feverGauge + 4);
+                // ライフ回復
+                this.life = Math.min(this.maxLife, this.life + recCfg.great * fvMult);
 
-                this.judgeText = '✨ GREAT!! 華麗なステップ！';
+                this.judgeText = '⭐ GREAT!! 華麗なステップ！';
                 this.judgeColor = '#50ff78';
                 this.judgeAlpha = 1.0;
                 this.judgeScale = 1.2;
@@ -1348,6 +1657,8 @@ class GameEngine {
                 if (this.combo > this.maxCombo) this.maxCombo = this.combo;
                 this.score += 250;
                 this.feverGauge = Math.min(100, this.feverGauge + 2);
+                // ライフ微回復
+                this.life = Math.min(this.maxLife, this.life + recCfg.good);
 
                 this.judgeText = '👍 GOOD!! ナイスキープ！';
                 this.judgeColor = '#00ffff';
@@ -1358,7 +1669,7 @@ class GameEngine {
             }
 
         } else {
-            this.judgeText = '🎵 FREE STEP!!';
+            this.judgeText = '?? FREE STEP!!';
             this.judgeColor = '#a0d2ff';
             this.judgeAlpha = 0.7;
             this.judgeScale = 0.9;
@@ -1366,11 +1677,12 @@ class GameEngine {
         }
     }
 
+    // フィーバーゲージが満タンになったときの演出・タイマーを開始する。
     startFeverMode() {
         this.isFeverTime = true;
         this.feverTimer = 260;
         this.feverGauge = 0;
-        this.judgeText = '🕺🌪️ FEVER TIME!! 仁王立ち大旋風！！';
+        this.judgeText = '????? FEVER TIME!! 仁王立ち大旋風！！';
         this.judgeColor = '#ff69b4';
         this.judgeAlpha = 1.0;
         this.judgeScale = 1.4;
@@ -1381,8 +1693,10 @@ class GameEngine {
         this.backDancer2.setDanceMove('FEVER', 60);
     }
 
+    // 判定位置に表示するパーティクルを effects 配列へ追加する。
+    // life は残り寿命。update() で減らし、0 以下になった要素を物理削除する。
     spawnParticles(x, y, text, color) {
-        const symbols = ['♪', '♫', '★', '✨', '🐴', '🔥'];
+        const symbols = ['♪', '?', '★', '?', '??', '??'];
         const sym = symbols[Math.floor(Math.random() * symbols.length)];
         this.effects.push({
             x: x + (Math.random() - 0.5) * 16,
@@ -1395,12 +1709,14 @@ class GameEngine {
         });
     }
 
+    // requestAnimationFrame によるメインループ。更新→描画の順で毎フレーム実行。
     gameLoop() {
         this.update();
         this.draw();
         requestAnimationFrame(() => this.gameLoop());
     }
 
+    // ゲーム内の時間経過を反映する。PLAYING 中はノーツ・判定・演出を更新する。
     update() {
         const curTime = this.sound.currentTime;
         const beatProgress = (curTime % 0.5) / 0.5;
@@ -1421,7 +1737,9 @@ class GameEngine {
                 if (this.lanePressGlow[i] > 0) this.lanePressGlow[i] -= 0.12;
             }
 
-            // --- 1. ノーツの移動・MISS判定・論理削除 (Logical Update & Deletion) ---
+            // --- 1. ノーツの移動・MISS判定・論理削除 ---
+            // MISS が確定したノーツは isMissed を持ち、以降の入力判定対象から外れる。
+            // ここで isHit / isDead も立てることで、同じMISSを二重加算しない。
             for (let i = 0; i < this.notes.length; i++) {
                 const n = this.notes[i];
                 n.updatePosition(curTime, this.TargetY, this.StartY);
@@ -1440,10 +1758,28 @@ class GameEngine {
                     this.mainHorse.setDanceMove('MISS', 18);
                     this.backDancer1.setDanceMove('MISS', 18);
                     this.backDancer2.setDanceMove('MISS', 18);
+
+                    // ライフ減少 (難易度別設定: EXPERTは16、HARDは12、NORMALは9。フィーバー中は半減)
+                    const diffCfg = DIFFICULTY_CONFIG[this.difficulty] || DIFFICULTY_CONFIG.NORMAL;
+                    const missDmg = diffCfg.missDamage * (this.isFeverTime ? 0.5 : 1.0);
+                    this.life = Math.max(0, this.life - missDmg);
+                    this.damageFlashTimer = 14;
+
+                    // ライフが尽きたら即座にゲームオーバーへ
+                    if (this.life <= 0) {
+                        this.triggerGameOver();
+                        return;
+                    }
                 }
             }
 
-            // --- 2. ノーツの物理削除 (Physical Deletion) ---
+            // ライフ表示のスムーズ追従
+            this.displayLife += (this.life - this.displayLife) * 0.18;
+            if (this.damageFlashTimer > 0) this.damageFlashTimer--;
+
+            // --- 2. ノーツの物理削除 ---
+            // 配列を後ろから走査する。splice() で要素を削除しても、
+            // まだ確認していない前方のインデックスがずれないため安全。
             // 不要になったノーツ（ヒット済み・ミス判定済み・通過済み）を配列から物理的に除去してメモリ解放
             for (let i = this.notes.length - 1; i >= 0; i--) {
                 const n = this.notes[i];
@@ -1473,7 +1809,7 @@ class GameEngine {
                 this.mainHorse.setDanceMove('FINISH', 999);
                 this.backDancer1.setDanceMove('FINISH', 999);
                 this.backDancer2.setDanceMove('FINISH', 999);
-                this.judgeText = '🎉 STAGE CLEAR!! ヒヒィーーン！';
+                this.judgeText = '?? STAGE CLEAR!! ヒヒィーーン！';
                 this.judgeColor = '#ffd700';
                 this.judgeAlpha = 1.0;
                 this.judgeScale = 1.5;
@@ -1492,6 +1828,9 @@ class GameEngine {
             }
         } else if (this.state === 'RESULT') {
             this.mainHorse.update(0.0);
+        } else if (this.state === 'GAMEOVER') {
+            this.mainHorse.update(0.0);
+            if (this.damageFlashTimer > 0) this.damageFlashTimer--;
         }
 
         for (let i = this.effects.length - 1; i >= 0; i--) {
@@ -1510,24 +1849,48 @@ class GameEngine {
         if (this.judgeScale > 1.0) this.judgeScale -= 0.02;
     }
 
+    // ライフが0になった時のゲームオーバー処理
+    triggerGameOver() {
+        this.state = 'GAMEOVER';
+        this.life = 0;
+        this.displayLife = 0;
+        this.sound.stopBgm();
+        this.sound.playGameOverSE();
+        this.mainHorse.setDanceMove('MISS', 999);
+        this.backDancer1.setDanceMove('MISS', 999);
+        this.backDancer2.setDanceMove('MISS', 999);
+        this.judgeText = '💀 GAME OVER... (スタミナ切れ)';
+        this.judgeColor = '#ff3b30';
+        this.judgeAlpha = 1.0;
+        this.judgeScale = 1.4;
+    }
+
+    // localStorage に曲・難易度別の最高スコアを保存する。
+    // ブラウザーの保存領域が利用できない場合に備えて例外を捕捉する。
     saveHighScore() {
         try {
             const key = `horse_score_${this.currentSong.id}_${this.difficulty}`;
-            const prev = parseInt(localStorage.getItem(key) || '0', 10);
+            const storedValue = Number.parseInt(localStorage.getItem(key) || '0', 10);
+            // 保存データが壊れていて NaN になった場合は、未保存と同じ 0 として扱う。
+            const prev = Number.isFinite(storedValue) ? storedValue : 0;
             if (this.score > prev) {
                 localStorage.setItem(key, this.score.toString());
             }
         } catch (e) { }
     }
 
+    // 保存済みハイスコアを取得する。未保存・取得失敗時は 0 を返す。
     getHighScore(songId, diff) {
         try {
-            return parseInt(localStorage.getItem(`horse_score_${songId}_${diff}`) || '0', 10);
+            const value = Number.parseInt(localStorage.getItem(`horse_score_${songId}_${diff}`) || '0', 10);
+            return Number.isFinite(value) ? value : 0;
         } catch (e) {
             return 0;
         }
     }
 
+    // 現在の state に対応する画面を Canvas に描画する。
+    // update() と draw() を分けることで、判定処理と見た目の処理を分離する。
     draw() {
         const ctx = this.ctx;
         ctx.clearRect(0, 0, 980, 620);
@@ -1565,6 +1928,12 @@ class GameEngine {
         } else if (this.state === 'RESULT') {
             this.mainHorse.draw(ctx);
             this.drawResultScreen(ctx);
+        } else if (this.state === 'GAMEOVER') {
+            // ゲームオーバー時：背景と倒れ込みダンス、HUDとオーバーレイを描画
+            this.drawRhythmTrack(ctx);
+            this.mainHorse.draw(ctx);
+            this.drawHUD(ctx);
+            this.drawGameOverScreen(ctx);
         }
     }
 
@@ -1638,7 +2007,7 @@ class GameEngine {
 
     drawRhythmTrack(ctx) {
         const dirArrows = ['←', '↑', '↓', '→'];
-        const keyGuides = ['A', 'W', 'S', 'D'];
+        const keyGuides = ['D', 'F', 'J', 'K'];
         const laneThemeColors = [
             'rgb(0, 225, 255)',  // 0: ← Cyan
             'rgb(255, 45, 120)',  // 1: ↑ Magenta
@@ -1725,16 +2094,16 @@ class GameEngine {
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 16px "Arial Black", sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText(`SCORE: ${this.score.toLocaleString()}`, 30, 32);
+        ctx.fillText(`SCORE: ${this.score.toLocaleString()}`, 24, 30);
 
         if (this.combo > 1) {
             ctx.fillStyle = '#ffd700';
-            ctx.font = 'bold 26px "Impact", sans-serif';
-            ctx.fillText(`${this.combo} COMBO!!`, 30, 68);
+            ctx.font = 'bold 24px "Impact", sans-serif';
+            ctx.fillText(`${this.combo} COMBO!!`, 24, 62);
         }
 
-        // 中央上部: フィーバーゲージ & 楽曲プログレスバー (x: 375～605)
-        const fRect = { x: 375, y: 14, w: 230, h: 14 };
+        // 中央上部: フィーバーゲージ & 楽曲プログレスバー (x: 295～525)
+        const fRect = { x: 295, y: 13, w: 230, h: 14 };
         ctx.fillStyle = '#222638';
         ctx.fillRect(fRect.x, fRect.y, fRect.w, fRect.h);
 
@@ -1750,15 +2119,15 @@ class GameEngine {
         ctx.strokeRect(fRect.x, fRect.y, fRect.w, fRect.h);
 
         ctx.fillStyle = (this.feverGauge >= 100) ? '#ffd700' : '#ffffff';
-        ctx.font = 'bold 10.5px "Meiryo UI", sans-serif';
+        ctx.font = 'bold 10px "Meiryo UI", sans-serif';
         ctx.textAlign = 'center';
-        const fText = (this.feverGauge >= 100) ? '★ FEVER READY!! [Space/F] ★' : `FEVER GAUGE ${this.feverGauge}%`;
-        ctx.fillText(fText, 490, 38);
+        const fText = (this.feverGauge >= 100) ? '★ FEVER READY!! [Space] ★' : `FEVER GAUGE ${this.feverGauge}%`;
+        ctx.fillText(fText, fRect.x + fRect.w / 2, 24);
 
         // 楽曲演奏時間プログレスバー
         const curTime = this.sound.currentTime;
         const dur = this.currentSong.duration;
-        const pRect = { x: 375, y: 44, w: 230, h: 6 };
+        const pRect = { x: 295, y: 35, w: 230, h: 6 };
 
         ctx.fillStyle = '#1e2230';
         ctx.fillRect(pRect.x, pRect.y, pRect.w, pRect.h);
@@ -1768,14 +2137,54 @@ class GameEngine {
         ctx.fillRect(pRect.x, pRect.y, pRect.w * pRatio, pRect.h);
 
         ctx.fillStyle = '#b0bcd8';
-        ctx.font = '10px "Meiryo UI", sans-serif';
+        ctx.font = '9.5px "Meiryo UI", sans-serif';
         const curMin = Math.floor(curTime / 60);
         const curSec = Math.floor(curTime % 60).toString().padStart(2, '0');
         const durMin = Math.floor(dur / 60);
         const durSec = Math.floor(dur % 60).toString().padStart(2, '0');
-        ctx.fillText(`🎵 ${this.currentSong.title} (${this.difficulty}) [${curMin}:${curSec} / ${durMin}:${durSec}]`, 490, 62);
+        ctx.fillText(`🎵 ${this.currentSong.title} (${this.difficulty}) [${curMin}:${curSec} / ${durMin}:${durSec}]`, fRect.x + fRect.w / 2, 53);
 
-        // 右上: 「⏸ MENU」ボタン (x: 885, y: 12, w: 80, h: 32)
+        // --- 【右上: ライフゲージ (LIFE SYSTEM)】 --- (x: 555～855, w: 300)
+        const lRect = { x: 555, y: 13, w: 300, h: 16 };
+        ctx.fillStyle = 'rgba(18, 22, 34, 0.9)';
+        ctx.fillRect(lRect.x, lRect.y, lRect.w, lRect.h);
+
+        const lifeRatio = Math.max(0, Math.min(1.0, this.displayLife / this.maxLife));
+        const lGrad = ctx.createLinearGradient(lRect.x, 0, lRect.x + lRect.w, 0);
+        const isCritical = (this.life <= 25);
+        const isBlink = Math.floor(Date.now() / 250) % 2 === 0;
+
+        if (this.life > 60) {
+            // 安全ゾーン: エメラルドグリーン〜シアン
+            lGrad.addColorStop(0, '#00e676');
+            lGrad.addColorStop(1, '#00b0ff');
+        } else if (this.life > 25) {
+            // 注意ゾーン: ゴールド〜オレンジ
+            lGrad.addColorStop(0, '#ffd700');
+            lGrad.addColorStop(1, '#ff9100');
+        } else {
+            // 危機ゾーン: 赤〜マゼンタ点滅
+            lGrad.addColorStop(0, '#ff1744');
+            lGrad.addColorStop(1, '#ff5252');
+        }
+
+        ctx.fillStyle = lGrad;
+        ctx.fillRect(lRect.x, lRect.y, lRect.w * lifeRatio, lRect.h);
+
+        // ライフゲージ枠線
+        ctx.strokeStyle = isCritical ? (isBlink ? '#ff1744' : '#ffffff') : 'rgba(255, 255, 255, 0.35)';
+        ctx.lineWidth = isCritical ? 2.0 : 1.5;
+        ctx.strokeRect(lRect.x, lRect.y, lRect.w, lRect.h);
+
+        // ライフテキスト表示
+        ctx.fillStyle = isCritical ? (isBlink ? '#ffffff' : '#ff5252') : '#ffffff';
+        ctx.font = 'bold 11px "Meiryo UI", sans-serif';
+        ctx.textAlign = 'center';
+        const lifePercent = Math.max(0, Math.round(this.displayLife));
+        const lifeLabel = isCritical ? `⚠️ DANGER! ❤ LIFE ${lifePercent}%` : `❤ LIFE ${lifePercent}%`;
+        ctx.fillText(lifeLabel, lRect.x + lRect.w / 2, 26);
+
+        // 右端: 「⏸ MENU」ボタン (x: 885, y: 12, w: 80, h: 32)
         ctx.fillStyle = 'rgba(25, 32, 48, 0.85)';
         ctx.fillRect(885, 12, 80, 32);
         ctx.strokeStyle = '#00d4ff';
@@ -1786,6 +2195,15 @@ class GameEngine {
         ctx.font = 'bold 12px "Meiryo UI", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText('⏸ MENU', 885 + 40, 32);
+
+        // ダメージを受けた時の画面赤フラッシュ・ビネット演出
+        if (this.damageFlashTimer > 0) {
+            ctx.save();
+            const flashAlpha = Math.min(0.35, this.damageFlashTimer * 0.025);
+            ctx.fillStyle = `rgba(255, 20, 50, ${flashAlpha})`;
+            ctx.fillRect(0, 0, 980, 620);
+            ctx.restore();
+        }
 
         // 中央: 判定文字演出 (PERFECT / GREAT / GOOD / MISS)
         if (this.judgeAlpha > 0.05) {
@@ -1802,7 +2220,7 @@ class GameEngine {
         ctx.textAlign = 'center';
         ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
         ctx.font = '10.5px "Meiryo UI", sans-serif';
-        ctx.fillText('【操作】 ← ↑ ↓ → / A W S D: ステップ  |  Tab: 仁王立ち ⇔ 四足切替  |  Space: フィーバー  |  Esc: ポーズ・曲選択', 490, 608);
+        ctx.fillText('【操作】 ← ↑ ↓ → / D F J K: ステップ  |  Tab: 仁王立ち ⇔ 四足切替  |  Space: フィーバー  |  Esc: ポーズ・曲選択', 490, 608);
     }
 
     drawParticles(ctx) {
@@ -1829,21 +2247,21 @@ class GameEngine {
         ctx.fillStyle = '#ffd700';
         ctx.font = 'bold 28px "Impact", sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText('DANCING HORSE REVOLUTION', 40, 50);
+        ctx.fillText('DANCING HORSE REVOLUTION', 40, 48);
 
         ctx.fillStyle = '#00d4ff';
-        ctx.font = 'bold 14px "Arial Black", sans-serif';
-        ctx.fillText('★ MUSIC SELECT (曲選択) ★', 40, 78);
+        ctx.font = 'bold 13px "Arial Black", sans-serif';
+        ctx.fillText('★ MUSIC SELECT (曲選択) ★', 40, 72);
 
         ctx.fillStyle = '#a0a8c0';
-        ctx.font = '11px "Meiryo UI", sans-serif';
-        ctx.fillText('↑ / ↓ キーまたはクリックで曲を選択！', 40, 98);
+        ctx.font = '10.5px "Meiryo UI", sans-serif';
+        ctx.fillText('↑ / ↓ キーまたはクリックで曲を選択！', 40, 89);
 
-        // 楽曲カード一覧
+        // 楽曲カード一覧 (3曲対応: 高さ96px, 間隔108px)
         const cardW = 400;
-        const cardH = 125;
-        const startY = 120;
-        const gap = 145;
+        const cardH = 96;
+        const startY = 100;
+        const gap = 108;
 
         for (let i = 0; i < SONGS.length; i++) {
             const song = SONGS[i];
@@ -1854,7 +2272,7 @@ class GameEngine {
             ctx.save();
             if (isSelected) {
                 // 選択中カードのハイライト枠＆グロー
-                ctx.fillStyle = 'rgba(30, 45, 75, 0.9)';
+                ctx.fillStyle = 'rgba(30, 45, 75, 0.92)';
                 ctx.fillRect(40, cy, cardW, cardH);
 
                 ctx.strokeStyle = song.color;
@@ -1863,9 +2281,9 @@ class GameEngine {
 
                 // 左端のアクセントバー
                 ctx.fillStyle = song.color;
-                ctx.fillRect(40, cy, 8, cardH);
+                ctx.fillRect(40, cy, 7, cardH);
             } else {
-                ctx.fillStyle = 'rgba(18, 22, 34, 0.7)';
+                ctx.fillStyle = 'rgba(18, 22, 34, 0.72)';
                 ctx.fillRect(40, cy, cardW, cardH);
                 ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
                 ctx.lineWidth = 1.0;
@@ -1873,56 +2291,62 @@ class GameEngine {
             }
 
             // 曲アイコン
-            ctx.font = '28px sans-serif';
-            ctx.fillText(song.icon, 60, cy + 42);
+            ctx.font = '24px sans-serif';
+            ctx.fillText(song.icon, 55, cy + 36);
 
             // トラック番号 & タイトル
             ctx.fillStyle = isSelected ? '#ffd700' : '#c0c8e0';
-            ctx.font = 'bold 11px "Arial Black", sans-serif';
-            ctx.fillText(`TRACK 0${i + 1}  •  ${song.genre}`, 105, cy + 28);
+            ctx.font = 'bold 10px "Arial Black", sans-serif';
+            ctx.fillText(`TRACK 0${i + 1}  •  ${song.genre}`, 95, cy + 22);
 
             ctx.fillStyle = isSelected ? '#ffffff' : '#e0e5f0';
-            ctx.font = 'bold 18px "Impact", sans-serif';
-            ctx.fillText(song.title, 105, cy + 52);
+            ctx.font = 'bold 17px "Impact", sans-serif';
+            ctx.fillText(song.title, 95, cy + 44);
 
             // 曲情報 (BPM / 時間 / ハイスコア)
             const hiScore = this.getHighScore(song.id, this.difficulty);
             ctx.fillStyle = '#a0a8c0';
-            ctx.font = '10.5px "Meiryo UI", sans-serif';
+            ctx.font = '9.5px "Meiryo UI", sans-serif';
             const m = Math.floor(song.duration / 60);
             const s = Math.floor(song.duration % 60).toString().padStart(2, '0');
-            ctx.fillText(`BPM ${song.bpm}  |  Length: ${m}:${s}`, 105, cy + 72);
+            ctx.fillText(`BPM ${song.bpm}  |  Length: ${m}:${s}`, 95, cy + 62);
 
             ctx.fillStyle = isSelected ? '#ffd700' : '#808898';
-            ctx.fillText(`HI-SCORE (${this.difficulty}): ${hiScore.toLocaleString()} pts`, 105, cy + 88);
+            ctx.fillText(`HI-SCORE (${this.difficulty}): ${hiScore.toLocaleString()} pts`, 95, cy + 76);
 
             // 説明文
             ctx.fillStyle = isSelected ? '#80e0ff' : '#606878';
-            ctx.font = '9.5px "Meiryo UI", sans-serif';
-            ctx.fillText(song.description, 60, cy + 112);
+            ctx.font = '9px "Meiryo UI", sans-serif';
+            ctx.fillText(song.description, 55, cy + 90);
 
             ctx.restore();
         }
 
-        // 難易度切り替えセクション
+        // 難易度切り替えセクション (NORMAL / HARD / EXPERT)
         const dy = 430;
-        ctx.fillStyle = 'rgba(20, 25, 40, 0.8)';
+        const curDiffCfg = DIFFICULTY_CONFIG[this.difficulty] || DIFFICULTY_CONFIG.NORMAL;
+        ctx.fillStyle = 'rgba(20, 25, 40, 0.85)';
         ctx.fillRect(40, dy, 400, 50);
-        ctx.strokeStyle = 'rgba(0, 220, 255, 0.3)';
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = curDiffCfg.color;
+        ctx.lineWidth = (this.difficulty === 'EXPERT') ? 2.0 : 1.5;
         ctx.strokeRect(40, dy, 400, 50);
 
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 13px "Arial Black", sans-serif';
-        ctx.fillText('DIFFICULTY:', 55, dy + 30);
+        ctx.fillText('DIFFICULTY:', 55, dy + 25);
 
-        ctx.fillStyle = (this.difficulty === 'NORMAL') ? '#32cd32' : '#ff3b30';
+        ctx.fillStyle = curDiffCfg.color;
         ctx.font = 'bold 15px "Arial Black", sans-serif';
-        ctx.fillText(`< ${this.difficulty} >`, 175, dy + 31);
+        ctx.fillText(`< ${this.difficulty} >`, 175, dy + 26);
 
         ctx.fillStyle = '#80a0c0';
-        ctx.font = '10px "Meiryo UI", sans-serif';
-        ctx.fillText('(← / → キーまたはクリックで変更)', 265, dy + 30);
+        ctx.font = '9.5px "Meiryo UI", sans-serif';
+        ctx.fillText('(← / → キーまたはクリックで変更)', 265, dy + 25);
+
+        // 難易度説明サブテキスト
+        ctx.fillStyle = (this.difficulty === 'EXPERT') ? '#f384ff' : '#9bb0c8';
+        ctx.font = '9.5px "Meiryo UI", sans-serif';
+        ctx.fillText(`★ ${curDiffCfg.description}`, 55, dy + 42);
 
         // スタートボタン (点滅)
         const by = 495;
@@ -1950,6 +2374,85 @@ class GameEngine {
         ctx.fillText('※ プレイ中に [Tab] キーで四足歩行 ⇔ 仁王立ちを手動切替できます。', 40, 588);
     }
 
+    // --- ゲームオーバー画面 (GAME OVER) ---
+    drawGameOverScreen(ctx) {
+        // 暗い赤黒グラデーションオーバーレイ
+        ctx.fillStyle = 'rgba(18, 5, 12, 0.88)';
+        ctx.fillRect(0, 0, 980, 620);
+
+        // ゲームオーバータイトル
+        ctx.fillStyle = '#ff2b44';
+        ctx.font = 'bold 44px "Impact", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('GAME OVER', 490, 110);
+
+        ctx.fillStyle = '#ffb3ba';
+        ctx.font = 'bold 15px "Meiryo UI", sans-serif';
+        ctx.fillText('💀 馬がスタミナ切れで倒れてしまった…！ 💀', 490, 142);
+
+        // ミニステータス枠 (中央)
+        const pRect = { x: 260, y: 165, w: 460, h: 90 };
+        ctx.fillStyle = 'rgba(32, 10, 20, 0.85)';
+        ctx.fillRect(pRect.x, pRect.y, pRect.w, pRect.h);
+        ctx.strokeStyle = '#ff3b5b';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(pRect.x, pRect.y, pRect.w, pRect.h);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 13px "Meiryo UI", sans-serif';
+        ctx.fillText(`🎵 楽曲: ${this.currentSong.title} (${this.difficulty})`, 490, 190);
+
+        ctx.fillStyle = '#ffd700';
+        ctx.font = 'bold 13px "Arial Black", sans-serif';
+        ctx.fillText(`到達スコア: ${this.score.toLocaleString()} pts  |  MAX COMBO: ${this.maxCombo}`, 490, 215);
+
+        ctx.fillStyle = '#a0a8b8';
+        ctx.font = '11px "Meiryo UI", sans-serif';
+        ctx.fillText('💡 MISSが続くとライフが尽きます。PERFECT / GREATでライフを回復しよう！', 490, 240);
+
+        // ボタン領域 (setupEventListeners の座標と完全一致: bx: 300, bw: 380, bh: 50)
+        const bx = 300; const bw = 380; const bh = 50;
+
+        // 1. リトライボタン (y: 275)
+        const g1 = ctx.createLinearGradient(bx, 275, bx + bw, 325);
+        g1.addColorStop(0, '#e67e22');
+        g1.addColorStop(1, '#d35400');
+        ctx.fillStyle = g1;
+        ctx.fillRect(bx, 275, bw, bh);
+        ctx.strokeStyle = '#f39c12';
+        ctx.lineWidth = 2.0;
+        ctx.strokeRect(bx, 275, bw, bh);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 16px "Arial Black", sans-serif';
+        ctx.fillText('🔄 もう一度挑戦する (Retry)', 490, 300);
+        ctx.fillStyle = '#ffe0b2';
+        ctx.font = '11px "Meiryo UI", sans-serif';
+        ctx.fillText('[ Space / R / Enter / クリック ]', 490, 317);
+
+        // 2. 曲選択に戻るボタン (y: 345)
+        const g2 = ctx.createLinearGradient(bx, 345, bx + bw, 395);
+        g2.addColorStop(0, '#8e44ad');
+        g2.addColorStop(1, '#5b2c6f');
+        ctx.fillStyle = g2;
+        ctx.fillRect(bx, 345, bw, bh);
+        ctx.strokeStyle = '#bb8fce';
+        ctx.lineWidth = 2.0;
+        ctx.strokeRect(bx, 345, bw, bh);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 16px "Arial Black", sans-serif';
+        ctx.fillText('🔙 曲選択（ホーム）に戻る (Back to Select)', 490, 370);
+        ctx.fillStyle = '#e8daef';
+        ctx.font = '11px "Meiryo UI", sans-serif';
+        ctx.fillText('[ Esc / Backspace / Q / クリック ]', 490, 387);
+
+        // 下部ガイド
+        ctx.fillStyle = '#808898';
+        ctx.font = '11px "Meiryo UI", sans-serif';
+        ctx.fillText('※ 各ボタンはマウスクリックや画面タップでも直接選択できます。', 490, 430);
+    }
+
     drawPauseOverlay(ctx) {
         // 暗いオーバーレイ
         ctx.fillStyle = 'rgba(6, 10, 18, 0.86)';
@@ -1961,7 +2464,8 @@ class GameEngine {
         ctx.textAlign = 'center';
         ctx.fillText('PAUSED', 490, 130);
 
-        ctx.fillStyle = '#00d4ff';
+        const diffCfg = DIFFICULTY_CONFIG[this.difficulty] || DIFFICULTY_CONFIG.NORMAL;
+        ctx.fillStyle = diffCfg.color;
         ctx.font = 'bold 15px "Meiryo UI", sans-serif';
         ctx.fillText(`🎵 プレイ中: ${this.currentSong.title} (${this.difficulty})`, 490, 168);
 
@@ -1984,7 +2488,7 @@ class GameEngine {
 
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 16px "Arial Black", sans-serif';
-        ctx.fillText('▶ ゲームを再開する (Resume)', 490, 245);
+        ctx.fillText('? ゲームを再開する (Resume)', 490, 245);
         ctx.fillStyle = '#c0ffe8';
         ctx.font = '11px "Meiryo UI", sans-serif';
         ctx.fillText('[ Space / P / Enter ]', 490, 262);
@@ -2001,7 +2505,7 @@ class GameEngine {
 
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 16px "Arial Black", sans-serif';
-        ctx.fillText('🔄 最初からやり直す (Restart)', 490, 315);
+        ctx.fillText('?? 最初からやり直す (Restart)', 490, 315);
         ctx.fillStyle = '#ffe0b2';
         ctx.font = '11px "Meiryo UI", sans-serif';
         ctx.fillText('[ R キー ]', 490, 332);
@@ -2018,7 +2522,7 @@ class GameEngine {
 
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 16px "Arial Black", sans-serif';
-        ctx.fillText('🏠 曲選択（ホーム）に戻る (Back to Select)', 490, 385);
+        ctx.fillText('?? 曲選択（ホーム）に戻る (Back to Select)', 490, 385);
         ctx.fillStyle = '#ffc0cb';
         ctx.font = '11px "Meiryo UI", sans-serif';
         ctx.fillText('[ Esc / Backspace / Q キー ]', 490, 402);
@@ -2041,7 +2545,8 @@ class GameEngine {
         ctx.textAlign = 'left';
         ctx.fillText('STAGE CLEAR!!', 60, 85);
 
-        ctx.fillStyle = '#00d4ff';
+        const diffCfg = DIFFICULTY_CONFIG[this.difficulty] || DIFFICULTY_CONFIG.NORMAL;
+        ctx.fillStyle = diffCfg.color;
         ctx.font = 'bold 13px "Meiryo UI", sans-serif';
         ctx.fillText(`🎵 ${this.currentSong.title} (${this.difficulty})`, 60, 110);
 
@@ -2096,7 +2601,7 @@ class GameEngine {
     }
 }
 
-// 起動
+// 起動処理：HTML の読み込み完了後に GameEngine を1つ生成する。
 window.addEventListener('DOMContentLoaded', () => {
     window.game = new GameEngine();
 });

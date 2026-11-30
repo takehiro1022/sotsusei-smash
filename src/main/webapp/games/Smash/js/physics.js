@@ -1,0 +1,601 @@
+const BLAST_MARGIN_X = 420;
+const BLAST_TOP_MARGIN = 360;
+const BLAST_BOTTOM_MARGIN = 320;
+
+const EFFECTIVE_GRAVITY_ACCEL = (typeof GRAVITY_ACCEL === "number") ? GRAVITY_ACCEL * 1.38 : 0.76;
+const EFFECTIVE_MAX_FALL_SPEED = (typeof MAX_FALL_SPEED === "number") ? MAX_FALL_SPEED * 1.22 : 17.5;
+
+function getBlastBounds() {
+  const w = (typeof canvas !== "undefined" && canvas && canvas.width) ? canvas.width : 1080;
+  const h = (typeof canvas !== "undefined" && canvas && canvas.height) ? canvas.height : 600;
+  const left = (typeof BLAST_LEFT === "number") ? Math.min(BLAST_LEFT, -BLAST_MARGIN_X) : -BLAST_MARGIN_X;
+  const right = (typeof BLAST_RIGHT === "number") ? Math.max(BLAST_RIGHT, w + BLAST_MARGIN_X) : w + BLAST_MARGIN_X;
+  const top = (typeof BLAST_TOP === "number") ? Math.min(BLAST_TOP, -BLAST_TOP_MARGIN) : -BLAST_TOP_MARGIN;
+  const bottom = (typeof BLAST_BOTTOM === "number") ? Math.max(BLAST_BOTTOM, h + BLAST_BOTTOM_MARGIN) : h + BLAST_BOTTOM_MARGIN;
+  return { left, right, top, bottom };
+}
+
+function isOutOfBlastZone(entity) {
+  if (!entity) return false;
+  const b = getBlastBounds();
+  const cx = entity.x + (entity.w || 0) * 0.5;
+  const cy = entity.y + (entity.h || 0) * 0.5;
+  return cx < b.left || cx > b.right || cy < b.top || cy > b.bottom;
+}
+
+function isImmersionActive(entity) {
+  if (!entity) return false;
+  return Boolean(entity.immersionActive || entity.inZone || entity.focusMode);
+}
+
+function getSmashLikeMoveAcc(entity, spec) {
+  const baseAcc = (typeof getEffectiveMoveAcc === "function")
+    ? getEffectiveMoveAcc(entity, spec)
+    : (spec && spec.moveAcc) || 0.65;
+  return baseAcc * 0.48;
+}
+
+function getSmashLikeFriction(entity, spec) {
+  const baseFriction = (spec && typeof spec.friction === "number") ? spec.friction : 0.82;
+  if (entity && entity.onIce) {
+    return Math.min(0.95, baseFriction * 0.94);
+  }
+  return Math.max(0.62, Math.min(0.88, baseFriction * 0.85));
+}
+
+function getSmashLikeMaxSpeed() {
+  const capBase = (typeof MAX_MOVE_SPEED === "number") ? MAX_MOVE_SPEED : 6.0;
+  return capBase * 2.3;
+}
+
+function applySmashChargeMovementLock(entity, dtScale = 1) {
+  if (!entity || !entity.smashCharging) return;
+  entity.vx = 0;
+  if (entity.vy < 0) {
+    entity.vy = 0;
+  }
+  if (isImmersionActive(entity)) {
+    entity.smashChargeRatio = Math.min(1, (entity.smashChargeRatio || 0) + 0.006 * dtScale);
+  }
+}
+
+function isSmashStopWaiting(entity) {
+  if (!entity) return false;
+  return Boolean(entity.smashPendingStop && !entity.smashCharging);
+}
+
+function canJumpDuringSmashState(entity) {
+  if (!entity) return true;
+  return !(entity.smashCharging || entity.smashPendingStop);
+}
+
+function isSmashPrioritizedOverMove(entity, smashKeyDown = false) {
+  if (!entity) return false;
+  return Boolean(smashKeyDown || entity.smashPendingStop || entity.smashCharging);
+}
+
+function canStartSmashChargeNow(entity) {
+  if (!entity) return false;
+  if (entity.stocks <= 0 || entity.stun > 0 || entity.frozen || entity.burnedOut || entity.shielding) return false;
+  if (entity.atkTimer > 0 || entity.cooldown > 0) return false;
+  return Boolean(entity.onGround && Math.abs(entity.vx) <= 1.6);
+}
+
+function rectsOverlap(a, b) {
+  return (
+    a.x < b.x + b.w &&
+    a.x + a.w > b.x &&
+    a.y < b.y + b.h &&
+    a.y + a.h > b.y
+  );
+}
+
+function segmentIntersectsRect(x1, y1, x2, y2, rx, ry, rw, rh) {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+
+  const checks = [
+    [-dx, x1 - rx],
+    [dx, rx + rw - x1],
+    [-dy, y1 - ry],
+    [dy, ry + rh - y1]
+  ];
+
+  for (let i = 0; i < checks.length; i++) {
+    const p = checks[i][0];
+    const q = checks[i][1];
+    if (Math.abs(p) < 1e-9) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+function getAllStageObstacles() {
+  const st = getCurrentStage();
+  return [
+    ...(st.solids || []),
+    ...(st.platforms || []),
+    ...(st.movingPlatforms || []),
+    ...getVisibleDisappearingPlatforms(st)
+  ];
+}
+
+function isBlockedByStageSegment(x1, y1, x2, y2) {
+  const obstacles = getAllStageObstacles();
+  for (let i = 0; i < obstacles.length; i++) {
+    const ob = obstacles[i];
+    if (segmentIntersectsRect(x1, y1, x2, y2, ob.x, ob.y, ob.w, ob.h)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function doesMeleeHitEntity(hb, originX, originY, target) {
+  if (!rectsOverlap(hb, target)) return false;
+  const tx = target.x + target.w * 0.5;
+  const ty = target.y + target.h * 0.5;
+  return !isBlockedByStageSegment(originX, originY, tx, ty);
+}
+
+function getClippedBeamRect(bm) {
+  const obstacles = getAllStageObstacles();
+  const bx = bm.x;
+  const by = bm.y;
+  const bw = bm.w;
+  const bh = bm.h;
+  const midY = by + bh * 0.5;
+
+  if (bm.dir === 1) {
+    let endX = bx + bw;
+    const startX = bx;
+    for (let i = 0; i < obstacles.length; i++) {
+      const ob = obstacles[i];
+      if (midY >= ob.y && midY <= ob.y + ob.h && ob.x + ob.w > startX && ob.x < endX) {
+        endX = Math.max(startX, ob.x);
+      }
+    }
+    return { x: startX, y: by, w: Math.max(0, endX - startX), h: bh };
+  } else {
+    let startX = bx;
+    const endX = bx + bw;
+    for (let i = 0; i < obstacles.length; i++) {
+      const ob = obstacles[i];
+      if (midY >= ob.y && midY <= ob.y + ob.h && ob.x < endX && ob.x + ob.w > startX) {
+        startX = Math.min(endX, ob.x + ob.w);
+      }
+    }
+    return { x: startX, y: by, w: Math.max(0, endX - startX), h: bh };
+  }
+}
+
+function getMeleeHitbox(p, nowMs = performance.now()) {
+  if (p.atkTimer <= 0 || !p.atkType) return null;
+  const atkDir = p.atkDir || "side";
+  if (p.charKey === "mage" && p.atkType === "light" && atkDir === "side") return null;
+
+  const isSmash = p.atkType === "smash";
+  if (!isSmash && atkDir === "up") {
+    const w = 44;
+    const h = 34;
+    return {
+      x: p.x + p.w * 0.5 - w * 0.5,
+      y: p.y - h + 4,
+      w,
+      h,
+      isSmash: false,
+      atkDir: "up"
+    };
+  }
+  if (!isSmash && atkDir === "down") {
+    const w = 44;
+    const h = 30;
+    return {
+      x: p.x + p.w * 0.5 - w * 0.5,
+      y: p.y + p.h - 4,
+      w,
+      h,
+      isSmash: false,
+      atkDir: "down"
+    };
+  }
+
+  const isHammerCrit = p.charKey === "hammer" && isSmash && isHammerCritState(p, nowMs);
+  const chargeBonusW = isSmash ? Math.round((p.smashChargeRatio || 0) * 14) : 0;
+  let w = (isSmash ? 60 : 40) + chargeBonusW;
+  let h = isSmash ? 42 : 26;
+  if (p.charKey === "hammer" && isSmash) {
+    w = (isHammerCrit ? 86 : 72) + chargeBonusW;
+    h = isHammerCrit ? 50 : 42;
+  }
+  return {
+    x: p.facing === 1 ? p.x + p.w - 2 : p.x - w + 2,
+    y: p.y + (isHammerCrit ? -2 : (isSmash ? 1 : 9)),
+    w, h, isSmash, atkDir: "side"
+  };
+}
+
+function checkHitEnemyClonesByBoxForActor(attackerRole, box, dmg, basePower, dir, effect = null, upAngleMult = 0.62, hitOwnerList = null, originX = null, originY = null, ignoreStageBlock = false, hitMeta = {}) {
+  for (const ownerStr of Object.keys(clones)) {
+    const ownerRole = Number(ownerStr);
+    if (ownerRole === attackerRole || isSameTeam(attackerRole, ownerRole) || isRoleSpectating(ownerRole)) continue;
+    if (hitOwnerList && hitOwnerList.includes(ownerRole)) continue;
+    const cl = clones[ownerRole];
+    if (!cl || !cl.active) continue;
+    if (!rectsOverlap(box, cl)) continue;
+    if (!ignoreStageBlock && originX !== null && originY !== null) {
+      if (isBlockedByStageSegment(originX, originY, cl.x + cl.w * 0.5, cl.y + cl.h * 0.5)) continue;
+    }
+    if (hitOwnerList) hitOwnerList.push(ownerRole);
+    sendHitFromActorToClone(attackerRole, ownerRole, dmg, basePower, dir, effect, upAngleMult, hitMeta);
+    return true;
+  }
+  return false;
+}
+
+function triggerBurnout(entity) {
+  if ((entity.invincibleTimer || 0) > 0) return;
+  entity.shielding = false;
+  entity.shieldHp = 0;
+  entity.burnedOut = true;
+  entity.frozen = false;
+  entity.stun = 180;
+  entity.vy = -5.5;
+  entity.vx = 0;
+}
+
+function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, dir, effect = null, upAngleMult = 0.62, pierceGuard = false, hitMeta = {}) {
+  if (!targetEntity) return;
+  spawnHitSpark(targetEntity.x + targetEntity.w * 0.5, targetEntity.y + targetEntity.h * 0.5, hitMeta.wasCrit ? "#fde047" : "#f8fafc", hitMeta.wasSmash ? 14 : 6);
+  const spec = CHAR_SPECS[targetEntity.charKey] || CHAR_SPECS.fighter;
+  const wasSmash = !!hitMeta.wasSmash;
+  const wasLight = !!hitMeta.wasLight;
+  const nowMs = performance.now();
+
+  const attacker = players[attackerRole];
+  if (attacker && !hitMeta.fromClone && !hitMeta.wasUlt && !isUltimatesDisabled()) {
+    addUltimateGauge(attacker, ULTIMATE_HIT_GAIN);
+  }
+  if (targetEntity && !hitMeta.wasUlt && !isUltimatesDisabled()) {
+    addUltimateGauge(targetEntity, ULTIMATE_HURT_GAIN);
+  }
+  if (attacker && !hitMeta.fromClone) {
+    if (attacker.charKey === "elementalist") {
+      attacker.mp = Math.min(MAX_MP, (attacker.mp || 0) + 5);
+    }
+    if (attacker.charKey === "guardian" && wasLight && (attacker.invincibleTimer || 0) <= 0) {
+      attacker.guardianHits = (attacker.guardianHits || 0) + 1;
+      if (attacker.guardianHits >= GUARDIAN_INVINCIBLE_HITS) {
+        attacker.guardianHits = 0;
+        attacker.invincibleTimer = GUARDIAN_INVINCIBLE_FRAMES;
+      }
+    }
+    if (attacker.charKey === "hammer" && wasSmash) {
+      handleHammerHitProgress(attacker, !!hitMeta.wasCrit);
+    }
+  }
+
+  if (targetEntity.charKey === "hammer") {
+    handleHammerIncomingHit(targetEntity, wasSmash, wasLight, nowMs);
+  }
+
+  if ((targetEntity.invincibleTimer || 0) > 0) return;
+
+  if (effect === "burn") {
+    if (targetEntity.shielding && !targetEntity.burnedOut && !pierceGuard) {
+      targetEntity.shieldHp -= (dmg || 5) * 2.0;
+      if (targetEntity.shieldHp <= 0) triggerBurnout(targetEntity);
+      return;
+    }
+    if (pierceGuard) targetEntity.shielding = false;
+    burnDebuffs.push({ targetRole: targetEntity.role, attackerRole, ticksLeft: 5, tickTimer: 0, dmgPerTick: 5, dir: dir || 1 });
+    return;
+  }
+
+  if (effect === "freeze") {
+    if (targetEntity.shielding && !targetEntity.burnedOut && !pierceGuard) {
+      targetEntity.shieldHp -= 15;
+      targetEntity.vx = (dir || 1) * 2.2;
+      if (targetEntity.shieldHp <= 0) triggerBurnout(targetEntity);
+      return;
+    }
+    if (pierceGuard) targetEntity.shielding = false;
+    targetEntity.frozen = true;
+    targetEntity.stun = Math.max(targetEntity.stun, 60);
+    targetEntity.vx = 0;
+    targetEntity.shielding = false;
+    targetEntity.smashCharging = false;
+    targetEntity.smashPendingStop = false;
+    return;
+  }
+
+  if (effect === "trap_stun_2s") {
+    if (targetEntity.shielding && !targetEntity.burnedOut && !pierceGuard) {
+      targetEntity.shieldHp -= 20;
+      if (targetEntity.shieldHp <= 0) triggerBurnout(targetEntity);
+      return;
+    }
+    if (pierceGuard) targetEntity.shielding = false;
+    targetEntity.percent += (dmg || 4);
+    targetEntity.stun = Math.max(targetEntity.stun, 120);
+    targetEntity.vx = 0;
+    targetEntity.vy = 0;
+    targetEntity.shielding = false;
+    targetEntity.smashCharging = false;
+    targetEntity.smashPendingStop = false;
+    return;
+  }
+
+  if (effect === "trap_wind") {
+    if (targetEntity.shielding && !targetEntity.burnedOut && !pierceGuard) {
+      targetEntity.shieldHp -= 18;
+      if (targetEntity.shieldHp <= 0) triggerBurnout(targetEntity);
+      return;
+    }
+    if (pierceGuard) targetEntity.shielding = false;
+    targetEntity.percent += (dmg || 8);
+    const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / spec.weight) * KNOCKBACK_POWER_SCALE;
+    const power = basePower || 12.5;
+    targetEntity.vx = (dir || 1) * power * kbScale;
+    targetEntity.vy = -power * (upAngleMult || 0.55) * kbScale;
+    targetEntity.stun = Math.max(targetEntity.stun, Math.min(50, Math.floor(12 + power * 0.65 * kbScale)));
+    targetEntity.shielding = false;
+    targetEntity.smashCharging = false;
+    targetEntity.smashPendingStop = false;
+    return;
+  }
+
+  if (targetEntity.shielding && !targetEntity.burnedOut && !pierceGuard) {
+    targetEntity.shieldHp -= dmg * 2.2;
+    targetEntity.percent += Math.floor(dmg * 0.15);
+    targetEntity.vx = dir * 2.2;
+    if (targetEntity.shieldHp <= 0) triggerBurnout(targetEntity);
+    return;
+  }
+
+  if (pierceGuard && targetEntity.shielding) {
+    targetEntity.shielding = false;
+  }
+
+  targetEntity.percent += dmg;
+  if (basePower > 0) {
+    const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / spec.weight) * KNOCKBACK_POWER_SCALE;
+    targetEntity.vx = dir * basePower * kbScale;
+    targetEntity.vy = -basePower * upAngleMult * kbScale;
+    targetEntity.stun = Math.max(targetEntity.stun, Math.min(50, Math.floor(12 + basePower * 0.7)));
+  }
+}
+
+function applyDamageToMe(me, spec, dmg, basePower, dir, upAngleMult = 0.62, pierceGuard = false, hitMeta = {}) {
+  if (isSpectator) return;
+  spawnHitSpark(me.x + me.w * 0.5, me.y + me.h * 0.5, hitMeta.wasSmash ? "#fde047" : "#fb7185", hitMeta.wasSmash ? 14 : 6);
+  if (!hitMeta.wasUlt && !isUltimatesDisabled()) {
+    addUltimateGauge(me, ULTIMATE_HURT_GAIN);
+  }
+
+  const nowMs = performance.now();
+  let hammerChanged = false;
+  if (me.charKey === "hammer") {
+    const res = handleHammerIncomingHit(me, !!hitMeta.wasSmash, !!hitMeta.wasLight, nowMs);
+    hammerChanged = res.changed;
+  }
+
+  if ((me.invincibleTimer || 0) > 0) {
+    if (hammerChanged) sendMyState(me, true);
+    return;
+  }
+
+  if (me.shielding && !me.burnedOut && !pierceGuard) {
+    me.shieldHp -= dmg * 2.2;
+    me.percent += Math.floor(dmg * 0.15);
+    me.vx = dir * 2.2;
+    if (me.shieldHp <= 0) triggerBurnout(me);
+    sendMyState(me, true);
+    return;
+  }
+
+  if (pierceGuard && me.shielding) {
+    me.shielding = false;
+  }
+
+  me.percent += dmg;
+  if (basePower > 0) {
+    const kbScale = ((1 + me.percent * KNOCKBACK_PERCENT_SCALE) / spec.weight) * KNOCKBACK_POWER_SCALE;
+    me.vx = dir * basePower * kbScale;
+    me.vy = -basePower * upAngleMult * kbScale;
+    me.stun = Math.max(me.stun, Math.min(50, Math.floor(12 + basePower * 0.7)));
+  }
+  sendMyState(me, true);
+}
+
+function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, upAngleMult = 0.62, hitMeta = {}) {
+  const cl = clones[ownerRole];
+  const owner = players[ownerRole];
+  if (!cl || !cl.active) return;
+  spawnHitSpark(cl.x + cl.w * 0.5, cl.y + cl.h * 0.5, "#99f6e4", 6);
+
+  let cloneHammerChanged = false;
+  if (cl.charKey === "hammer") {
+    const res = handleHammerIncomingHit(cl, !!hitMeta.wasSmash, !!hitMeta.wasLight, performance.now());
+    cloneHammerChanged = res.changed;
+  }
+
+  if (effect === "freeze") {
+    cl.stun = Math.max(cl.stun || 0, 45);
+    cl.percent += 4;
+  } else if (effect === "trap_stun_2s") {
+    cl.stun = Math.max(cl.stun || 0, 120);
+    cl.vx = 0;
+    cl.vy = 0;
+    cl.percent += (dmg || 4);
+  } else if (effect === "trap_wind") {
+    const spec = CHAR_SPECS[cl.charKey] || CHAR_SPECS.fighter;
+    const kbScale = ((1 + cl.percent * KNOCKBACK_PERCENT_SCALE) / spec.weight) * KNOCKBACK_POWER_SCALE;
+    const power = basePower || 12.5;
+    cl.percent += (dmg || 8);
+    cl.vx = (dir || 1) * power * kbScale;
+    cl.vy = -power * (upAngleMult || 0.55) * kbScale;
+    cl.stun = Math.max(cl.stun || 0, Math.min(45, Math.floor(10 + power * 0.55 * kbScale)));
+  } else if (effect === "burn") {
+    cl.percent += 15;
+  } else {
+    cl.percent += dmg;
+    if (basePower > 0) {
+      const spec = CHAR_SPECS[cl.charKey] || CHAR_SPECS.fighter;
+      const kbScale = ((1 + cl.percent * KNOCKBACK_PERCENT_SCALE) / spec.weight) * KNOCKBACK_POWER_SCALE;
+      cl.vx = dir * basePower * kbScale;
+      cl.vy = -basePower * upAngleMult * kbScale;
+      cl.stun = Math.max(cl.stun || 0, Math.min(40, Math.floor(8 + basePower * 0.6)));
+    }
+  }
+
+  if (cl.percent >= SUMMON_CLONE_MAX_PERCENT) {
+    delete clones[ownerRole];
+    if (owner) {
+      owner.hasClone = false;
+      if (ownerRole === myRole) sendMyState(owner, true);
+    }
+    if (ownerRole === myRole) sendCloneSync(null);
+  } else if (ownerRole === myRole && (cloneHammerChanged || dmg > 0 || effect)) {
+    sendCloneSync(cl);
+  }
+}
+
+function applyHitToMyClone(dmg, basePower, dir, effect = null, upAngleMult = 0.62, hitMeta = {}) {
+  if (entryBlockedByHost || isRoomFullBlocked || isSpectator || myRole === 0) return;
+  applyHitToCloneByOwner(myRole, dmg, basePower, dir, effect, upAngleMult, hitMeta);
+}
+
+function resolveStageCollisions(entity, prevX, prevY, maxJumps, canDropPlatforms, dtScale = 1) {
+  const st = getCurrentStage();
+  const prevBottom = prevY + entity.h;
+  const prevTop = prevY;
+  const nextBottom = entity.y + entity.h;
+  const visibleDisappearing = getVisibleDisappearingPlatforms(st);
+
+  entity.onGround = false;
+
+  if (!canDropPlatforms && entity.vy >= 0) {
+    for (const plat of (st.platforms || [])) {
+      if (prevBottom <= plat.y + 10 && nextBottom >= plat.y && entity.x + entity.w > plat.x && entity.x < plat.x + plat.w) {
+        entity.y = plat.y - entity.h; entity.vy = 0; entity.jumps = maxJumps;
+        entity.onGround = true;
+        break;
+      }
+    }
+    for (const dp of visibleDisappearing) {
+      if (prevBottom <= dp.y + 10 && nextBottom >= dp.y && entity.x + entity.w > dp.x && entity.x < dp.x + dp.w) {
+        entity.y = dp.y - entity.h; entity.vy = 0; entity.jumps = maxJumps;
+        entity.onGround = true;
+        break;
+      }
+    }
+  }
+
+  for (const mp of (st.movingPlatforms || [])) {
+    const mpPrevTop = mp.y - (mp.dy || 0);
+    const mpPrevLeft = mp.x - (mp.dx || 0);
+    const mpPrevRight = mpPrevLeft + mp.w;
+    if (entity.vy >= 0 && prevBottom <= mpPrevTop + 12 && nextBottom >= mp.y && entity.x + entity.w > Math.min(mp.x, mpPrevLeft) && entity.x < Math.max(mp.x + mp.w, mpPrevRight)) {
+      entity.y = mp.y - entity.h;
+      entity.vy = 0;
+      entity.jumps = maxJumps;
+      entity.onGround = true;
+      if (!canDropPlatforms && !entity.smashCharging) {
+        entity.x += (mp.dx || 0) * dtScale;
+      }
+      break;
+    }
+  }
+
+  for (const s of (st.solids || [])) {
+    const overlapX = entity.x + entity.w > s.x && entity.x < s.x + s.w;
+    const overlapY = entity.y + entity.h > s.y && entity.y < s.y + s.h;
+    if (overlapX && overlapY) {
+      if (entity.vy >= 0 && prevBottom <= s.y + 14) {
+        entity.y = s.y - entity.h; entity.vy = 0; entity.jumps = maxJumps; entity.onGround = true;
+      } else if (entity.vy < 0 && prevTop >= s.y + s.h - 14) {
+        entity.y = s.y + s.h; entity.vy = 0;
+      } else if (prevX + entity.w <= s.x + 12) {
+        entity.x = s.x - entity.w; entity.vx = 0;
+      } else if (prevX >= s.x + s.w - 12) {
+        entity.x = s.x + s.w; entity.vx = 0;
+      }
+    }
+  }
+
+  entity.onIce = false;
+  if (entity.onGround && Array.isArray(st.iceFloors)) {
+    const footY = entity.y + entity.h;
+    const cx = entity.x + entity.w * 0.5;
+    for (const ice of st.iceFloors) {
+      if (cx >= ice.x - 4 && cx <= ice.x + ice.w + 4 && Math.abs(footY - ice.y) <= 8) {
+        entity.onIce = true;
+        break;
+      }
+    }
+  }
+
+  if (entity.onGround && Array.isArray(st.springs)) {
+    const footY = entity.y + entity.h;
+    const cx = entity.x + entity.w * 0.5;
+    for (const sp of st.springs) {
+      if (cx >= sp.x - 6 && cx <= sp.x + sp.w + 6 && Math.abs(footY - sp.y) <= 10) {
+        entity.vy = sp.bounceVy || -13.0;
+        entity.onGround = false;
+        entity.jumps = Math.max(entity.jumps, Math.max(1, maxJumps - 1));
+        spawnHitSpark(cx, sp.y, "#4ade80", 8);
+        break;
+      }
+    }
+  }
+
+  if ((entity.warpCooldownFrames || 0) <= 0 && Array.isArray(st.warps)) {
+    for (const wp of st.warps) {
+      if (rectsOverlap(entity, wp)) {
+        const dest = st.warps.find(w => w.id === wp.pairId);
+        if (dest) {
+          entity.x = dest.x + dest.w * 0.5 - entity.w * 0.5;
+          entity.y = dest.y + dest.h - entity.h - 2;
+          entity.vy = Math.min(entity.vy, -2.5);
+          entity.warpCooldownFrames = 36;
+          spawnHitSpark(entity.x + entity.w * 0.5, entity.y + entity.h * 0.5, wp.color || "#c084fc", 12);
+          break;
+        }
+      }
+    }
+  }
+
+  if ((entity.hazardCooldownFrames || 0) <= 0 && Array.isArray(st.hazardZones)) {
+    for (const hz of st.hazardZones) {
+      if (rectsOverlap(entity, hz)) {
+        entity.hazardCooldownFrames = 26;
+        const hzDir = (entity.x + entity.w * 0.5) < (hz.x + hz.w * 0.5) ? -1 : 1;
+        if (entity.stocks !== undefined && entity.role !== undefined) {
+          if (entity.role === myRole && !entity.isBot) {
+            const spec = CHAR_SPECS[entity.charKey] || CHAR_SPECS.fighter;
+            applyDamageToMe(entity, spec, hz.dmg || 6, hz.kbX || 5.5, hzDir, 0.72, false, { wasSmash: false, wasLight: false });
+          } else if (isPracticeMode && entity.isBot) {
+            applyIncomingHitToEntity(entity, 1, hz.dmg || 6, hz.kbX || 5.5, hzDir, null, 0.72, false, {});
+          }
+        } else {
+          entity.percent = (entity.percent || 0) + (hz.dmg || 6);
+          entity.vy = hz.kbY || -8.5;
+        }
+        break;
+      }
+    }
+  }
+}
