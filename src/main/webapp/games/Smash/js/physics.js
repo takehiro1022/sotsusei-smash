@@ -1,9 +1,61 @@
-const BLAST_MARGIN_X = 420;
-const BLAST_TOP_MARGIN = 360;
-const BLAST_BOTTOM_MARGIN = 320;
+const BLAST_MARGIN_X = 640;
+const BLAST_TOP_MARGIN = 520;
+const BLAST_BOTTOM_MARGIN = 480;
 
 const EFFECTIVE_GRAVITY_ACCEL = (typeof GRAVITY_ACCEL === "number") ? GRAVITY_ACCEL * 1.38 : 0.76;
 const EFFECTIVE_MAX_FALL_SPEED = (typeof MAX_FALL_SPEED === "number") ? MAX_FALL_SPEED * 1.22 : 17.5;
+const KNOCKBACK_EXTRA_MULT = 1.55;
+
+function getSmashGravityStep(entity, dtScale = 1) {
+  const baseGrav = (typeof EFFECTIVE_GRAVITY_ACCEL === "number")
+    ? EFFECTIVE_GRAVITY_ACCEL
+    : ((typeof GRAVITY_ACCEL === "number" ? GRAVITY_ACCEL : 0.40) * 1.38);
+  const spec = (entity && typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[entity.charKey])
+    ? CHAR_SPECS[entity.charKey]
+    : null;
+  const weight = (spec && typeof spec.weight === "number") ? spec.weight : 1.0;
+
+  const weightGravFactor = Math.max(0.84, Math.min(1.26, 0.82 + weight * 0.22));
+  const vy = (entity && typeof entity.vy === "number") ? entity.vy : 0;
+
+  let phaseMult = 1.0;
+  if (vy < -1.8) {
+    phaseMult = 0.72;
+  } else if (Math.abs(vy) <= 1.8) {
+    phaseMult = 0.72;
+  } else {
+    phaseMult = 1.18;
+  }
+
+  return baseGrav * weightGravFactor * phaseMult * dtScale;
+}
+
+function getSmashMaxFallSpeed(entity, fastFall = false) {
+  const baseMaxFall = (typeof EFFECTIVE_MAX_FALL_SPEED === "number")
+    ? EFFECTIVE_MAX_FALL_SPEED
+    : ((typeof MAX_FALL_SPEED === "number" ? MAX_FALL_SPEED : 12.5) * 1.22);
+  const spec = (entity && typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[entity.charKey])
+    ? CHAR_SPECS[entity.charKey]
+    : null;
+  const weight = (spec && typeof spec.weight === "number") ? spec.weight : 1.0;
+  const weightFallFactor = Math.max(0.88, Math.min(1.22, 0.86 + weight * 0.16));
+
+  let maxFall = baseMaxFall * weightFallFactor;
+  if (fastFall && entity && !entity.onGround && entity.vy > -0.5) {
+    maxFall *= 1.36;
+  }
+  return maxFall;
+}
+
+function applySmashGravityAndFall(entity, dtScale = 1, fastFall = false) {
+  if (!entity) return;
+  const gravStep = getSmashGravityStep(entity, dtScale);
+  const extraFastDrop = (fastFall && !entity.onGround && entity.vy > -0.5)
+    ? gravStep * 0.65
+    : 0;
+  const maxFall = getSmashMaxFallSpeed(entity, fastFall);
+  entity.vy = Math.min(maxFall, entity.vy + gravStep + extraFastDrop);
+}
 
 function getBlastBounds() {
   const w = (typeof canvas !== "undefined" && canvas && canvas.width) ? canvas.width : 1080;
@@ -32,20 +84,23 @@ function getSmashLikeMoveAcc(entity, spec) {
   const baseAcc = (typeof getEffectiveMoveAcc === "function")
     ? getEffectiveMoveAcc(entity, spec)
     : (spec && spec.moveAcc) || 0.65;
-  return baseAcc * 0.48;
+  return baseAcc * 0.43;
 }
 
 function getSmashLikeFriction(entity, spec) {
-  const baseFriction = (spec && typeof spec.friction === "number") ? spec.friction : 0.82;
+  const baseFriction = (spec && typeof spec.friction === "number") ? spec.friction : 0.88;
   if (entity && entity.onIce) {
-    return Math.min(0.95, baseFriction * 0.94);
+    return Math.min(0.88, Math.max(0.75, baseFriction * 0.95));
   }
-  return Math.max(0.62, Math.min(0.88, baseFriction * 0.85));
+  if (entity && entity.onGround) {
+    return Math.min(0.76, Math.max(0.55, baseFriction * 0.78));
+  }
+  return Math.max(0.82, Math.min(0.92, baseFriction * 0.90));
 }
 
 function getSmashLikeMaxSpeed() {
   const capBase = (typeof MAX_MOVE_SPEED === "number") ? MAX_MOVE_SPEED : 6.0;
-  return capBase * 2.3;
+  return capBase * 2.1;
 }
 
 function applySmashChargeMovementLock(entity, dtScale = 1) {
@@ -239,27 +294,30 @@ function checkHitEnemyClonesByBoxForActor(attackerRole, box, dmg, basePower, dir
       if (isBlockedByStageSegment(originX, originY, cl.x + cl.w * 0.5, cl.y + cl.h * 0.5)) continue;
     }
     if (hitOwnerList) hitOwnerList.push(ownerRole);
-    sendHitFromActorToClone(attackerRole, ownerRole, dmg, basePower, dir, effect, upAngleMult, hitMeta);
+    if (typeof sendHitFromActorToClone === "function") {
+      sendHitFromActorToClone(attackerRole, ownerRole, dmg, basePower, dir, effect, upAngleMult, hitMeta);
+    }
     return true;
   }
   return false;
 }
 
 function triggerBurnout(entity) {
-  if ((entity.invincibleTimer || 0) > 0) return;
+  if (!entity || (entity.invincibleTimer || 0) > 0) return;
   entity.shielding = false;
   entity.shieldHp = 0;
   entity.burnedOut = true;
   entity.frozen = false;
-  entity.stun = 180;
+  entity.stun = 180; // ガードゲージ0の時のみ3秒ガードブレイクスタン
   entity.vy = -5.5;
   entity.vx = 0;
 }
 
 function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, dir, effect = null, upAngleMult = 0.62, pierceGuard = false, hitMeta = {}) {
   if (!targetEntity) return;
+  const maxShield = typeof MAX_SHIELD !== "undefined" ? MAX_SHIELD : 160;
   spawnHitSpark(targetEntity.x + targetEntity.w * 0.5, targetEntity.y + targetEntity.h * 0.5, hitMeta.wasCrit ? "#fde047" : "#f8fafc", hitMeta.wasSmash ? 14 : 6);
-  const spec = CHAR_SPECS[targetEntity.charKey] || CHAR_SPECS.fighter;
+  const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[targetEntity.charKey]) ? CHAR_SPECS[targetEntity.charKey] : { weight: 1.0 };
   const wasSmash = !!hitMeta.wasSmash;
   const wasLight = !!hitMeta.wasLight;
   const nowMs = performance.now();
@@ -295,7 +353,7 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
 
   if (effect === "burn") {
     if (targetEntity.shielding && !targetEntity.burnedOut && !pierceGuard) {
-      targetEntity.shieldHp -= (dmg || 5) * 2.0;
+      targetEntity.shieldHp = Math.max(0, (targetEntity.shieldHp ?? maxShield) - (dmg || 5) * 2.0);
       if (targetEntity.shieldHp <= 0) triggerBurnout(targetEntity);
       return;
     }
@@ -306,14 +364,14 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
 
   if (effect === "freeze") {
     if (targetEntity.shielding && !targetEntity.burnedOut && !pierceGuard) {
-      targetEntity.shieldHp -= 15;
+      targetEntity.shieldHp = Math.max(0, (targetEntity.shieldHp ?? maxShield) - 15);
       targetEntity.vx = (dir || 1) * 2.2;
       if (targetEntity.shieldHp <= 0) triggerBurnout(targetEntity);
       return;
     }
     if (pierceGuard) targetEntity.shielding = false;
     targetEntity.frozen = true;
-    targetEntity.stun = Math.max(targetEntity.stun, 60);
+    targetEntity.stun = Math.max(targetEntity.stun || 0, 60);
     targetEntity.vx = 0;
     targetEntity.shielding = false;
     targetEntity.smashCharging = false;
@@ -323,13 +381,13 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
 
   if (effect === "trap_stun_2s") {
     if (targetEntity.shielding && !targetEntity.burnedOut && !pierceGuard) {
-      targetEntity.shieldHp -= 20;
+      targetEntity.shieldHp = Math.max(0, (targetEntity.shieldHp ?? maxShield) - 20);
       if (targetEntity.shieldHp <= 0) triggerBurnout(targetEntity);
       return;
     }
     if (pierceGuard) targetEntity.shielding = false;
     targetEntity.percent += (dmg || 4);
-    targetEntity.stun = Math.max(targetEntity.stun, 120);
+    targetEntity.stun = Math.max(targetEntity.stun || 0, 120);
     targetEntity.vx = 0;
     targetEntity.vy = 0;
     targetEntity.shielding = false;
@@ -340,17 +398,16 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
 
   if (effect === "trap_wind") {
     if (targetEntity.shielding && !targetEntity.burnedOut && !pierceGuard) {
-      targetEntity.shieldHp -= 18;
+      targetEntity.shieldHp = Math.max(0, (targetEntity.shieldHp ?? maxShield) - 18);
       if (targetEntity.shieldHp <= 0) triggerBurnout(targetEntity);
       return;
     }
     if (pierceGuard) targetEntity.shielding = false;
     targetEntity.percent += (dmg || 8);
-    const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / spec.weight) * KNOCKBACK_POWER_SCALE;
+    const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
     const power = basePower || 12.5;
     targetEntity.vx = (dir || 1) * power * kbScale;
     targetEntity.vy = -power * (upAngleMult || 0.55) * kbScale;
-    targetEntity.stun = Math.max(targetEntity.stun, Math.min(50, Math.floor(12 + power * 0.65 * kbScale)));
     targetEntity.shielding = false;
     targetEntity.smashCharging = false;
     targetEntity.smashPendingStop = false;
@@ -358,7 +415,7 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
   }
 
   if (targetEntity.shielding && !targetEntity.burnedOut && !pierceGuard) {
-    targetEntity.shieldHp -= dmg * 2.2;
+    targetEntity.shieldHp = Math.max(0, (targetEntity.shieldHp ?? maxShield) - dmg * 2.2);
     targetEntity.percent += Math.floor(dmg * 0.15);
     targetEntity.vx = dir * 2.2;
     if (targetEntity.shieldHp <= 0) triggerBurnout(targetEntity);
@@ -371,16 +428,19 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
 
   targetEntity.percent += dmg;
   if (basePower > 0) {
-    const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / spec.weight) * KNOCKBACK_POWER_SCALE;
-    targetEntity.vx = dir * basePower * kbScale;
-    targetEntity.vy = -basePower * upAngleMult * kbScale;
-    targetEntity.stun = Math.max(targetEntity.stun, Math.min(50, Math.floor(12 + basePower * 0.7)));
+    const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
+    const horizMult = wasSmash ? 1.25 : 1.0;
+    const vertMult = wasSmash ? (upAngleMult * 0.25) : upAngleMult;
+    targetEntity.vx = dir * basePower * horizMult * kbScale;
+    targetEntity.vy = -basePower * vertMult * kbScale;
   }
 }
 
 function applyDamageToMe(me, spec, dmg, basePower, dir, upAngleMult = 0.62, pierceGuard = false, hitMeta = {}) {
-  if (isSpectator) return;
-  spawnHitSpark(me.x + me.w * 0.5, me.y + me.h * 0.5, hitMeta.wasSmash ? "#fde047" : "#fb7185", hitMeta.wasSmash ? 14 : 6);
+  if (!me || isSpectator) return;
+  const maxShield = typeof MAX_SHIELD !== "undefined" ? MAX_SHIELD : 160;
+  const wasSmash = !!hitMeta.wasSmash;
+  spawnHitSpark(me.x + me.w * 0.5, me.y + me.h * 0.5, wasSmash ? "#fde047" : "#fb7185", wasSmash ? 14 : 6);
   if (!hitMeta.wasUlt && !isUltimatesDisabled()) {
     addUltimateGauge(me, ULTIMATE_HURT_GAIN);
   }
@@ -388,21 +448,23 @@ function applyDamageToMe(me, spec, dmg, basePower, dir, upAngleMult = 0.62, pier
   const nowMs = performance.now();
   let hammerChanged = false;
   if (me.charKey === "hammer") {
-    const res = handleHammerIncomingHit(me, !!hitMeta.wasSmash, !!hitMeta.wasLight, nowMs);
+    const res = handleHammerIncomingHit(me, wasSmash, !!hitMeta.wasLight, nowMs);
     hammerChanged = res.changed;
   }
 
   if ((me.invincibleTimer || 0) > 0) {
-    if (hammerChanged) sendMyState(me, true);
+    if (hammerChanged && typeof sendMyState === "function") sendMyState(me, true);
     return;
   }
 
   if (me.shielding && !me.burnedOut && !pierceGuard) {
-    me.shieldHp -= dmg * 2.2;
+    me.shieldHp = Math.max(0, (me.shieldHp ?? maxShield) - dmg * 2.2);
     me.percent += Math.floor(dmg * 0.15);
     me.vx = dir * 2.2;
-    if (me.shieldHp <= 0) triggerBurnout(me);
-    sendMyState(me, true);
+    if (me.shieldHp <= 0) {
+      triggerBurnout(me);
+    }
+    if (typeof sendMyState === "function") sendMyState(me, true);
     return;
   }
 
@@ -412,12 +474,13 @@ function applyDamageToMe(me, spec, dmg, basePower, dir, upAngleMult = 0.62, pier
 
   me.percent += dmg;
   if (basePower > 0) {
-    const kbScale = ((1 + me.percent * KNOCKBACK_PERCENT_SCALE) / spec.weight) * KNOCKBACK_POWER_SCALE;
-    me.vx = dir * basePower * kbScale;
-    me.vy = -basePower * upAngleMult * kbScale;
-    me.stun = Math.max(me.stun, Math.min(50, Math.floor(12 + basePower * 0.7)));
+    const kbScale = ((1 + me.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
+    const horizMult = wasSmash ? 1.25 : 1.0;
+    const vertMult = wasSmash ? (upAngleMult * 0.25) : upAngleMult;
+    me.vx = dir * basePower * horizMult * kbScale;
+    me.vy = -basePower * vertMult * kbScale;
   }
-  sendMyState(me, true);
+  if (typeof sendMyState === "function") sendMyState(me, true);
 }
 
 function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, upAngleMult = 0.62, hitMeta = {}) {
@@ -441,23 +504,21 @@ function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, u
     cl.vy = 0;
     cl.percent += (dmg || 4);
   } else if (effect === "trap_wind") {
-    const spec = CHAR_SPECS[cl.charKey] || CHAR_SPECS.fighter;
-    const kbScale = ((1 + cl.percent * KNOCKBACK_PERCENT_SCALE) / spec.weight) * KNOCKBACK_POWER_SCALE;
+    const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[cl.charKey]) ? CHAR_SPECS[cl.charKey] : { weight: 1.0 };
+    const kbScale = ((1 + cl.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
     const power = basePower || 12.5;
     cl.percent += (dmg || 8);
     cl.vx = (dir || 1) * power * kbScale;
     cl.vy = -power * (upAngleMult || 0.55) * kbScale;
-    cl.stun = Math.max(cl.stun || 0, Math.min(45, Math.floor(10 + power * 0.55 * kbScale)));
   } else if (effect === "burn") {
     cl.percent += 15;
   } else {
     cl.percent += dmg;
     if (basePower > 0) {
-      const spec = CHAR_SPECS[cl.charKey] || CHAR_SPECS.fighter;
-      const kbScale = ((1 + cl.percent * KNOCKBACK_PERCENT_SCALE) / spec.weight) * KNOCKBACK_POWER_SCALE;
+      const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[cl.charKey]) ? CHAR_SPECS[cl.charKey] : { weight: 1.0 };
+      const kbScale = ((1 + cl.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
       cl.vx = dir * basePower * kbScale;
       cl.vy = -basePower * upAngleMult * kbScale;
-      cl.stun = Math.max(cl.stun || 0, Math.min(40, Math.floor(8 + basePower * 0.6)));
     }
   }
 
@@ -465,10 +526,10 @@ function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, u
     delete clones[ownerRole];
     if (owner) {
       owner.hasClone = false;
-      if (ownerRole === myRole) sendMyState(owner, true);
+      if (ownerRole === myRole && typeof sendMyState === "function") sendMyState(owner, true);
     }
-    if (ownerRole === myRole) sendCloneSync(null);
-  } else if (ownerRole === myRole && (cloneHammerChanged || dmg > 0 || effect)) {
+    if (ownerRole === myRole && typeof sendCloneSync === "function") sendCloneSync(null);
+  } else if (ownerRole === myRole && (cloneHammerChanged || dmg > 0 || effect) && typeof sendCloneSync === "function") {
     sendCloneSync(cl);
   }
 }
@@ -585,7 +646,7 @@ function resolveStageCollisions(entity, prevX, prevY, maxJumps, canDropPlatforms
         const hzDir = (entity.x + entity.w * 0.5) < (hz.x + hz.w * 0.5) ? -1 : 1;
         if (entity.stocks !== undefined && entity.role !== undefined) {
           if (entity.role === myRole && !entity.isBot) {
-            const spec = CHAR_SPECS[entity.charKey] || CHAR_SPECS.fighter;
+            const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[entity.charKey]) ? CHAR_SPECS[entity.charKey] : { weight: 1.0 };
             applyDamageToMe(entity, spec, hz.dmg || 6, hz.kbX || 5.5, hzDir, 0.72, false, { wasSmash: false, wasLight: false });
           } else if (isPracticeMode && entity.isBot) {
             applyIncomingHitToEntity(entity, 1, hz.dmg || 6, hz.kbX || 5.5, hzDir, null, 0.72, false, {});

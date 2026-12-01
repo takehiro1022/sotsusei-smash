@@ -77,6 +77,12 @@ const SAFE_COLOR_CHOICES = (typeof PLAYER_COLOR_CHOICES !== "undefined" && Array
       { hex: "#f97316", name: "オレンジ" }
     ];
 
+function normalizeBotLevel(raw) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 5;
+  return Math.max(1, Math.min(10, Math.round(num)));
+}
+
 let hasEnteredLobby = false;
 let ws = null;
 let myRole = 0;
@@ -87,6 +93,7 @@ let myName = loadSavedNickname();
 let myColor = loadSavedColor();
 let isPracticeMode = false;
 let isPracticeStopped = false;
+let isPracticeReady = false;
 let botLevel = loadSavedBotLevel();
 let botCharKey = "fighter";
 
@@ -123,6 +130,7 @@ let traps = [];
 let trapEffects = [];
 let ultEffects = [];
 let hitSparks = [];
+const hudGaugeTrail = {};
 
 function loadSavedNickname() {
   try {
@@ -156,9 +164,9 @@ function saveColorToStorage(hex) {
 
 function loadSavedBotLevel() {
   try {
-    const raw = Number(localStorage.getItem("smash_bot_level"));
-    if (!Number.isInteger(raw) || raw < 1 || raw > 10) return 5;
-    return raw;
+    const raw = localStorage.getItem("smash_bot_level");
+    if (raw === null || raw === "") return 5;
+    return normalizeBotLevel(raw);
   } catch (_) {
     return 5;
   }
@@ -166,8 +174,20 @@ function loadSavedBotLevel() {
 
 function saveBotLevelToStorage(lv) {
   try {
-    localStorage.setItem("smash_bot_level", String(lv));
+    localStorage.setItem("smash_bot_level", String(normalizeBotLevel(lv)));
   } catch (_) {}
+}
+
+function setBotLevel(lv) {
+  botLevel = normalizeBotLevel(lv);
+  saveBotLevelToStorage(botLevel);
+  if (practiceBotLevelSelectEl && practiceBotLevelSelectEl.value !== String(botLevel)) {
+    practiceBotLevelSelectEl.value = String(botLevel);
+  }
+  if (players[2] && players[2].isBot) {
+    players[2].name = `CPU Lv.${botLevel}`;
+  }
+  updatePassphraseUI();
 }
 
 function sanitizePassphrase(raw) {
@@ -356,6 +376,7 @@ if (typeof connectToPassphrase !== "function") {
     currentPassphrase = cleanPhrase;
     isPracticeMode = false;
     isPracticeStopped = false;
+    isPracticeReady = false;
     entryBlockedByHost = false;
     isRoomFullBlocked = false;
     isSpectator = false;
@@ -441,7 +462,7 @@ function createPlayer(role, isBot = false) {
   return {
     role,
     isBot,
-    name: `Player${role}`,
+    name: isBot ? `CPU Lv.${botLevel}` : `Player${role}`,
     color: sanitizeColorHex(SAFE_PLAYER_COLORS[role], role),
     rating: typeof DEFAULT_RATING !== "undefined" ? DEFAULT_RATING : 1500,
     title: "rookie",
@@ -482,7 +503,9 @@ function getMaxJumpsForPlayer(p) {
 function resetSinglePlayer(p, role) {
   const isBot = !!(p && p.isBot);
   const defaultRating = typeof DEFAULT_RATING !== "undefined" ? DEFAULT_RATING : 1500;
-  const keepName = (role === myRole && !isBot) ? sanitizePlayerName(myName, role) : sanitizePlayerName(p ? p.name : "", role);
+  const keepName = isBot
+    ? `CPU Lv.${botLevel}`
+    : ((role === myRole) ? sanitizePlayerName(myName, role) : sanitizePlayerName(p ? p.name : "", role));
   const keepColor = (role === myRole && !isBot) ? sanitizeColorHex(myColor, role) : sanitizeColorHex(p ? p.color : "", role);
   const keepRating = (role === myRole && !isBot) ? (typeof myRating !== "undefined" ? myRating : defaultRating) : (p && p.rating ? p.rating : defaultRating);
   const keepTitle = (role === myRole && !isBot) ? (typeof equippedTitle !== "undefined" ? equippedTitle : "rookie") : (p && p.title ? p.title : "rookie");
@@ -678,6 +701,9 @@ function syncActivePlayersFromRoles() {
     players[2].active = true;
     players[2].spectator = false;
     players[2].isBot = true;
+    players[2].name = `CPU Lv.${botLevel}`;
+    players[2].charKey = botCharKey;
+    players[2].jumps = getMaxJumpsForPlayer(players[2]);
     for (let r = 3; r <= maxP; r++) {
       if (players[r]) {
         players[r].active = false;
@@ -1623,12 +1649,15 @@ function startTenSecondCountdown() {
 function beginActualMatch() {
   clearTimers();
   clearChatMessages();
+  isPracticeReady = false;
+  isPracticeStopped = false;
   phase = "playing";
   matchStartedAt = performance.now();
   resetPlayersForNewMatch();
   syncActivePlayersFromRoles();
   positionPlayersAtSpawn();
   updateLoopUI();
+  updatePassphraseUI();
   if (!isPracticeMode && myRole !== 0 && !isSpectator) {
     if (typeof sendMyState === "function") sendMyState(players[myRole], true);
     if (isHost() && typeof sendLoopStateSync === "function") sendLoopStateSync();
@@ -1636,7 +1665,17 @@ function beginActualMatch() {
 }
 
 function checkAllReadyAndStartCountdown() {
-  if (isPracticeMode || isPublicLobbyRoom() || isRankedRoom() || entryBlockedByHost || isRoomFullBlocked) return;
+  if (isPublicLobbyRoom() || isRankedRoom() || entryBlockedByHost || isRoomFullBlocked) return;
+
+  if (isPracticeMode) {
+    if (isPracticeReady && (phase === "map_select" || phase === "char_select")) {
+      startTenSecondCountdown();
+    } else {
+      updateLoopUI();
+    }
+    return;
+  }
+
   syncReadyRolesToActive();
   const participants = activeRoles.filter(r => !isRoleSpectating(r));
   const allReady = participants.length >= 2 && participants.every(r => readyRoles.has(r));
@@ -1720,7 +1759,13 @@ function updatePassphraseUI() {
     practiceStopBtnEl.textContent = isPracticeStopped ? "⏸ ストップ中" : "⏸ ストップ";
   }
   if (practiceStartResumeBtnEl) {
-    practiceStartResumeBtnEl.textContent = phase === "playing" ? (isPracticeStopped ? "▶ 再開" : "▶ 実行中") : "▶ スタート";
+    if (phase === "playing") {
+      practiceStartResumeBtnEl.textContent = isPracticeStopped ? "▶ 再開" : "▶ 実行中";
+    } else if (phase === "countdown") {
+      practiceStartResumeBtnEl.textContent = "▶ カウント中";
+    } else {
+      practiceStartResumeBtnEl.textContent = "▶ スタート";
+    }
   }
   if (typeof updateRankedQueueUI === "function") updateRankedQueueUI();
 }
@@ -1747,17 +1792,21 @@ function updateLoopUI() {
   if (stageSelectEl) stageSelectEl.disabled = !canChangeSettings || phase === "playing" || phase === "countdown";
   if (modeSelectEl) modeSelectEl.disabled = isRankedRoom() || !canChangeSettings || phase === "playing" || phase === "countdown";
 
-  const isReady = myRole > 0 && readyRoles.has(myRole);
+  const isReady = isPracticeMode ? isPracticeReady : (myRole > 0 && readyRoles.has(myRole));
   if (readyToggleBtnEl) {
-    readyToggleBtnEl.disabled = phase === "playing" || phase === "countdown" || isSpectator || myRole === 0;
+    readyToggleBtnEl.disabled = phase === "playing" || phase === "countdown" || isSpectator || (!isPracticeMode && myRole === 0);
     readyToggleBtnEl.classList.toggle("ready-active", isReady);
     readyToggleBtnEl.textContent = isReady ? "✔ 完了済み" : "✅ 完了";
   }
 
   if (readySummaryEl) {
-    const readyCount = [...readyRoles].filter(r => !isRoleSpectating(r)).length;
-    const partCount = activeRoles.filter(r => !isRoleSpectating(r)).length;
-    readySummaryEl.textContent = `${readyCount}/${partCount}`;
+    if (isPracticeMode) {
+      readySummaryEl.textContent = isPracticeReady ? "1/1" : "0/1";
+    } else {
+      const readyCount = [...readyRoles].filter(r => !isRoleSpectating(r)).length;
+      const partCount = activeRoles.filter(r => !isRoleSpectating(r)).length;
+      readySummaryEl.textContent = `${readyCount}/${partCount}`;
+    }
   }
 }
 
@@ -1765,6 +1814,7 @@ function startPracticeMode() {
   clearTimers();
   isPracticeMode = true;
   isPracticeStopped = false;
+  isPracticeReady = false;
   if (typeof isInRankedQueue !== "undefined") isInRankedQueue = false;
   if (typeof rankedQueuedSinceMs !== "undefined") rankedQueuedSinceMs = 0;
   if (typeof activeRankedPair !== "undefined") activeRankedPair = null;
@@ -1775,9 +1825,13 @@ function startPracticeMode() {
   activeRoles = [1, 2];
   readyRoles.clear();
   spectatorRoles.clear();
+  phase = "map_select";
+  resetPlayersForNewMatch();
+  syncActivePlayersFromRoles();
+  positionPlayersAtSpawn();
   if (typeof resetBotAiState === "function") resetBotAiState();
   updatePassphraseUI();
-  beginActualMatch();
+  updateLoopUI();
 }
 
 function stopPracticeMode() {
@@ -1788,10 +1842,15 @@ function stopPracticeMode() {
 
 function startOrResumePracticeMode() {
   if (!isPracticeMode) return;
-  if (phase !== "playing") {
-    isPracticeStopped = false;
-    beginActualMatch();
-  } else {
+  if (phase === "map_select") {
+    phase = "char_select";
+    isPracticeReady = false;
+    updateLoopUI();
+    updatePassphraseUI();
+  } else if (phase === "char_select") {
+    isPracticeReady = true;
+    checkAllReadyAndStartCountdown();
+  } else if (phase === "playing") {
     isPracticeStopped = false;
     updatePassphraseUI();
   }
@@ -1799,14 +1858,13 @@ function startOrResumePracticeMode() {
 
 function resetPracticeMatch() {
   if (!isPracticeMode) return;
-  isPracticeStopped = false;
-  if (typeof resetBotAiState === "function") resetBotAiState();
-  beginActualMatch();
+  startPracticeMode();
 }
 
 function enterLobbyMode() {
   isPracticeMode = false;
   isPracticeStopped = false;
+  isPracticeReady = false;
   if (typeof isInRankedQueue !== "undefined") isInRankedQueue = false;
   if (typeof rankedQueuedSinceMs !== "undefined") rankedQueuedSinceMs = 0;
   if (typeof activeRankedPair !== "undefined") activeRankedPair = null;
@@ -1816,8 +1874,74 @@ function enterLobbyMode() {
 function enterRankedMode() {
   isPracticeMode = false;
   isPracticeStopped = false;
+  isPracticeReady = false;
   const rankedId = typeof RANKED_ROOM_ID !== "undefined" ? RANKED_ROOM_ID : "ranked";
   if (typeof connectToPassphrase === "function") connectToPassphrase(rankedId, false);
+}
+
+function isEntityOutOfBlastZone(ent) {
+  if (!ent) return false;
+  if (typeof isOutOfBlastZone === "function" && isOutOfBlastZone(ent)) {
+    return true;
+  }
+  const cw = (typeof canvas !== "undefined" && canvas && canvas.width) ? canvas.width : 1080;
+  const ch = (typeof canvas !== "undefined" && canvas && canvas.height) ? canvas.height : 600;
+  const marginX = 140;
+  const marginBottom = 140;
+  const marginTop = 260;
+
+  return (
+    ent.x + ent.w < -marginX ||
+    ent.x > cw + marginX ||
+    ent.y > ch + marginBottom ||
+    ent.y + ent.h < -marginTop
+  );
+}
+
+function handleEntityBlastKo(ent) {
+  if (!ent) return false;
+  if (!isEntityOutOfBlastZone(ent)) return false;
+
+  const nextStocks = Math.max(0, (ent.stocks || 0) - 1);
+  if (typeof spawnHitSpark === "function" && typeof canvas !== "undefined" && canvas) {
+    spawnHitSpark(
+      Math.max(40, Math.min(canvas.width - 40, ent.x + ent.w * 0.5)),
+      Math.max(40, Math.min(canvas.height - 40, ent.y + ent.h * 0.5)),
+      "#fb7185",
+      18
+    );
+  }
+
+  if (typeof resetSinglePlayer === "function") {
+    resetSinglePlayer(ent, ent.role);
+  }
+  const updated = players[ent.role] || ent;
+  updated.stocks = nextStocks;
+
+  if (nextStocks <= 0) {
+    updated.active = false;
+    updated.x = -9999;
+    updated.y = -9999;
+    updated.vx = 0;
+    updated.vy = 0;
+    if (updated.role === myRole && typeof sendMyState === "function") {
+      sendMyState(updated, true);
+    }
+    if (typeof checkMatchEndCondition === "function") {
+      checkMatchEndCondition();
+    }
+  } else {
+    updated.active = true;
+    updated.x = updated.role === 1 ? 340 : 680;
+    updated.y = 120;
+    updated.vx = 0;
+    updated.vy = 0;
+    updated.invincibleTimer = typeof RESPAWN_INVINCIBLE_FRAMES !== "undefined" ? RESPAWN_INVINCIBLE_FRAMES : 120;
+    if (updated.role === myRole && typeof sendMyState === "function") {
+      sendMyState(updated, true);
+    }
+  }
+  return true;
 }
 
 function updateLocalPlayer(me, dtScale, nowMs) {
@@ -1918,10 +2042,14 @@ function updateLocalPlayer(me, dtScale, nowMs) {
   }
 
   const maxSpeed = typeof getSmashLikeMaxSpeed === "function" ? getSmashLikeMaxSpeed() : 8;
-  const maxFall = typeof EFFECTIVE_MAX_FALL_SPEED !== "undefined" ? EFFECTIVE_MAX_FALL_SPEED : 18;
-  const grav = typeof EFFECTIVE_GRAVITY_ACCEL !== "undefined" ? EFFECTIVE_GRAVITY_ACCEL : 0.6;
   me.vx = Math.max(-maxSpeed, Math.min(maxSpeed, me.vx));
-  me.vy = Math.min(maxFall, me.vy + grav * dtScale);
+  if (typeof applySmashGravityAndFall === "function") {
+    applySmashGravityAndFall(me, dtScale, downDown);
+  } else {
+    const maxFall = typeof EFFECTIVE_MAX_FALL_SPEED !== "undefined" ? EFFECTIVE_MAX_FALL_SPEED : 18;
+    const grav = typeof EFFECTIVE_GRAVITY_ACCEL !== "undefined" ? EFFECTIVE_GRAVITY_ACCEL : 0.6;
+    me.vy = Math.min(maxFall, me.vy + grav * dtScale);
+  }
 
   me.x += me.vx * dtScale;
   me.y += me.vy * dtScale;
@@ -1973,33 +2101,7 @@ function updateLocalPlayer(me, dtScale, nowMs) {
     }
   }
 
-  const outOfBlast = typeof isOutOfBlastZone === "function" ? isOutOfBlastZone(me) : false;
-  if (outOfBlast) {
-    const nextStocks = Math.max(0, (me.stocks || 0) - 1);
-    if (typeof spawnHitSpark === "function" && canvas) {
-      spawnHitSpark(
-        Math.max(40, Math.min(canvas.width - 40, me.x + me.w * 0.5)),
-        Math.max(40, Math.min(canvas.height - 40, me.y + me.h * 0.5)),
-        "#fb7185",
-        18
-      );
-    }
-    resetSinglePlayer(me, me.role);
-    me.stocks = nextStocks;
-    if (nextStocks <= 0) {
-      me.active = false;
-      me.x = -9999;
-      me.y = -9999;
-      me.vx = 0;
-      me.vy = 0;
-      if (typeof sendMyState === "function") sendMyState(me, true);
-      checkMatchEndCondition();
-    } else {
-      me.active = true;
-      me.invincibleTimer = typeof RESPAWN_INVINCIBLE_FRAMES !== "undefined" ? RESPAWN_INVINCIBLE_FRAMES : 120;
-      if (typeof sendMyState === "function") sendMyState(me, true);
-    }
-  } else if (typeof sendMyState === "function") {
+  if (!handleEntityBlastKo(me) && typeof sendMyState === "function") {
     sendMyState(me, false);
   }
 }
@@ -2009,7 +2111,28 @@ function update(dtScale, nowMs) {
   if (typeof updateHitSparks === "function") updateHitSparks(dtScale);
   updateUltEffects(dtScale);
 
+  const maxMp = typeof MAX_MP !== "undefined" ? MAX_MP : 100;
+  const maxUlt = typeof ULTIMATE_MAX_GAUGE !== "undefined" ? ULTIMATE_MAX_GAUGE : 500;
   const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  for (let r = 1; r <= maxP; r++) {
+    const p = players[r];
+    if (!p) continue;
+    const curRatio = p.charKey === "elementalist"
+      ? Math.max(0, Math.min(1, (p.mp || 0) / maxMp))
+      : Math.max(0, Math.min(1, (p.ultGauge || 0) / maxUlt));
+    if (!hudGaugeTrail[r]) {
+      hudGaugeTrail[r] = { ratio: curRatio, holdFrames: 0 };
+    }
+    const tr = hudGaugeTrail[r];
+    if (curRatio >= tr.ratio) {
+      tr.ratio = curRatio;
+      tr.holdFrames = 0;
+    } else if (tr.holdFrames < 10) {
+      tr.holdFrames += dtScale;
+    } else {
+      tr.ratio = Math.max(curRatio, tr.ratio - 0.025 * dtScale);
+    }
+  }
 
   if (phase === "playing") {
     if (isPracticeMode) {
@@ -2148,7 +2271,7 @@ window.addEventListener("keyup", (e) => {
 function updateCharDescriptionInline() {
   if (!charDescInlineEl || typeof CHAR_SPECS === "undefined") return;
   const spec = CHAR_SPECS[selectedChar];
-  charDescInlineEl.textContent = spec ? (spec.desc || spec.label || "") : "";
+  charDescInlineEl.textContent = spec ? (spec.desc || spec.label || spec.name || "") : "";
 }
 
 function populateCharSelects() {
@@ -2161,7 +2284,7 @@ function populateCharSelects() {
       const spec = CHAR_SPECS[key];
       const opt = document.createElement("option");
       opt.value = key;
-      opt.textContent = spec.label || key;
+      opt.textContent = spec.label || spec.name || key;
       charSelectDropdownEl.appendChild(opt);
     });
     charSelectDropdownEl.value = selectedChar;
@@ -2182,7 +2305,7 @@ function populateCharSelects() {
       const spec = CHAR_SPECS[key];
       const opt = document.createElement("option");
       opt.value = key;
-      opt.textContent = spec.label || key;
+      opt.textContent = spec.label || spec.name || key;
       practiceBotCharSelectEl.appendChild(opt);
     });
     practiceBotCharSelectEl.value = botCharKey;
@@ -2354,12 +2477,7 @@ function bindUiEvents() {
 
   if (practiceBotLevelSelectEl) {
     practiceBotLevelSelectEl.addEventListener("change", () => {
-      const lv = Number(practiceBotLevelSelectEl.value);
-      if (Number.isInteger(lv) && lv >= 1 && lv <= 10) {
-        botLevel = lv;
-        saveBotLevelToStorage(botLevel);
-        updatePassphraseUI();
-      }
+      setBotLevel(practiceBotLevelSelectEl.value);
     });
   }
 
@@ -2405,19 +2523,23 @@ function bindUiEvents() {
 
   if (confirmMapBtnEl) {
     confirmMapBtnEl.addEventListener("click", () => {
-      if (isPracticeMode || isRankedRoom() || isPublicLobbyRoom() || entryBlockedByHost || isRoomFullBlocked) return;
+      if (isRankedRoom() || isPublicLobbyRoom() || entryBlockedByHost || isRoomFullBlocked) return;
+      if (isPracticeMode) isPracticeReady = false;
       phase = "char_select";
       updateLoopUI();
-      if (isHost() && typeof sendLoopStateSync === "function") sendLoopStateSync();
+      updatePassphraseUI();
+      if (!isPracticeMode && isHost() && typeof sendLoopStateSync === "function") sendLoopStateSync();
     });
   }
 
   if (backToMapBtnEl) {
     backToMapBtnEl.addEventListener("click", () => {
-      if (isPracticeMode || isRankedRoom() || isPublicLobbyRoom() || entryBlockedByHost || isRoomFullBlocked) return;
+      if (isRankedRoom() || isPublicLobbyRoom() || entryBlockedByHost || isRoomFullBlocked) return;
+      if (isPracticeMode) isPracticeReady = false;
       phase = "map_select";
       updateLoopUI();
-      if (isHost() && typeof sendLoopStateSync === "function") sendLoopStateSync();
+      updatePassphraseUI();
+      if (!isPracticeMode && isHost() && typeof sendLoopStateSync === "function") sendLoopStateSync();
     });
   }
 
@@ -2440,7 +2562,13 @@ function bindUiEvents() {
 
   if (readyToggleBtnEl) {
     readyToggleBtnEl.addEventListener("click", () => {
-      if (myRole === 0 || isSpectator || isPracticeMode || isRankedRoom()) return;
+      if (isSpectator || isRankedRoom()) return;
+      if (isPracticeMode) {
+        isPracticeReady = !isPracticeReady;
+        checkAllReadyAndStartCountdown();
+        return;
+      }
+      if (myRole === 0) return;
       if (readyRoles.has(myRole)) readyRoles.delete(myRole);
       else readyRoles.add(myRole);
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -2462,6 +2590,10 @@ function bindUiEvents() {
 }
 
 function init() {
+  if (canvas && (!canvas.width || !canvas.height)) {
+    canvas.width = 1080;
+    canvas.height = 600;
+  }
   if (inlineNameInputEl) inlineNameInputEl.value = myName;
   if (gateNameInputEl) gateNameInputEl.value = myName;
 

@@ -42,11 +42,71 @@ function drawHitSparks() {
   }
 }
 
+function drawFallbackStage(st) {
+  if (!ctx || !canvas) return;
+  ctx.save();
+  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  grad.addColorStop(0, "#0f172a");
+  grad.addColorStop(1, "#1e293b");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (typeof BG_SPARKS !== "undefined" && Array.isArray(BG_SPARKS)) {
+    for (const sp of BG_SPARKS) {
+      ctx.globalAlpha = sp.alpha || 0.25;
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath();
+      ctx.arc(sp.x % canvas.width, sp.y % canvas.height, sp.r || 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  const floorY = canvas.height - 130;
+  const floorW = 640;
+  const floorX = (canvas.width - floorW) * 0.5;
+  ctx.fillStyle = "#334155";
+  ctx.strokeStyle = "#64748b";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  if (ctx.roundRect) {
+    ctx.roundRect(floorX, floorY, floorW, 24, 8);
+  } else {
+    ctx.rect(floorX, floorY, floorW, 24);
+  }
+  ctx.fill();
+  ctx.stroke();
+
+  if (st && Array.isArray(st.platforms)) {
+    for (const pl of st.platforms) {
+      ctx.fillStyle = "#475569";
+      ctx.strokeStyle = "#94a3b8";
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(pl.x, pl.y, pl.w, pl.h || 14);
+      ctx.strokeRect(pl.x, pl.y, pl.w, pl.h || 14);
+    }
+  }
+  ctx.restore();
+}
+
 function drawPlayerEntity(p, nowMs = performance.now()) {
   if (!ctx || !p || !p.active || (phase === "playing" && (p.stocks || 0) <= 0)) return;
   const displayColor = getColorOfRole(p.role);
   const displayName = getDisplayNameOfRole(p.role);
   const isInvincible = (p.invincibleTimer || 0) > 0;
+  const maxShield = typeof MAX_SHIELD !== "undefined" ? MAX_SHIELD : 160;
+  const curShield = Math.max(0, Number(p.shieldHp ?? maxShield));
+  const shieldRatio = Math.max(0, Math.min(1, curShield / maxShield));
+
+  // スタンモーションを出すのはガードゲージ切れ（burnedOut）または凍結/罠スタン時のみ
+  const isBreakStun = Boolean(p.burnedOut && (p.stun || 0) > 0);
+  const isSpecialStun = Boolean((p.frozen || p.stun > 0) && !p.burnedOut && (p.frozen || p.stun >= 90));
+  const showStunMotion = isBreakStun || isSpecialStun;
+  const stunSec = Math.max(0.1, (p.stun || 0) / 60);
+  const stunJitterX = showStunMotion ? Math.sin(nowMs * 0.09) * 2.5 : 0;
+  const drawX = p.x + stunJitterX;
+  const drawY = p.y;
+
   const isHammerCrit = p.charKey === "hammer" && isHammerCritState(p, nowMs);
   const isHammerAbsCrit = p.charKey === "hammer" && isHammerAbsoluteCritMode(p, nowMs);
   const hammerRemSec = p.charKey === "hammer" ? getHammerRemainingAbsSec(p, nowMs) : 0;
@@ -55,48 +115,115 @@ function drawPlayerEntity(p, nowMs = performance.now()) {
   if (isInvincible) {
     ctx.globalAlpha = 0.55 + 0.35 * Math.sin(nowMs * 0.03);
   }
-  ctx.fillStyle = p.frozen ? "#7dd3fc" : displayColor;
-  ctx.shadowColor = displayColor;
-  ctx.shadowBlur = (isHammerCrit || isInvincible) ? 16 : 8;
+  ctx.fillStyle = p.frozen ? "#7dd3fc" : (isBreakStun ? "#94a3b8" : displayColor);
+  ctx.shadowColor = isBreakStun ? "#facc15" : displayColor;
+  ctx.shadowBlur = (isHammerCrit || isInvincible || isBreakStun) ? 16 : 8;
   ctx.beginPath();
   if (ctx.roundRect) {
-    ctx.roundRect(p.x, p.y, p.w, p.h, 8);
+    ctx.roundRect(drawX, drawY, p.w, p.h, 8);
   } else {
-    ctx.rect(p.x, p.y, p.w, p.h);
+    ctx.rect(drawX, drawY, p.w, p.h);
   }
   ctx.fill();
   ctx.shadowBlur = 0;
-  ctx.strokeStyle = isHammerAbsCrit ? "#fde047" : (isHammerCrit ? "#fb923c" : (isInvincible ? "#fef08a" : "#ffffff"));
-  ctx.lineWidth = (isHammerCrit || isInvincible) ? 3 : 2;
+  ctx.strokeStyle = isBreakStun ? "#facc15" : (isHammerAbsCrit ? "#fde047" : (isHammerCrit ? "#fb923c" : (isInvincible ? "#fef08a" : "#ffffff")));
+  ctx.lineWidth = (isHammerCrit || isInvincible || isBreakStun) ? 3 : 2;
   ctx.stroke();
 
-  const eyeX = p.facing === 1 ? p.x + p.w - 11 : p.x + 6;
+  const eyeX = p.facing === 1 ? drawX + p.w - 11 : drawX + 6;
   ctx.fillStyle = "#0f172a";
-  ctx.fillRect(eyeX, p.y + 11, 5, 6);
-
-  if (p.shielding && !p.burnedOut) {
-    ctx.strokeStyle = "#38bdf8";
-    ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
-    ctx.lineWidth = 3;
+  if (showStunMotion) {
+    ctx.strokeStyle = "#0f172a";
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.arc(p.x + p.w * 0.5, p.y + p.h * 0.5, 30, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(eyeX - 1, drawY + 10);
+    ctx.lineTo(eyeX + 5, drawY + 16);
+    ctx.moveTo(eyeX + 5, drawY + 10);
+    ctx.lineTo(eyeX - 1, drawY + 16);
     ctx.stroke();
+  } else {
+    ctx.fillRect(eyeX, drawY + 11, 5, 6);
+  }
+
+  // ガード中またはゲージ減少中はキャラ周辺にガードゲージを表示
+  if ((p.shielding && !p.burnedOut) || shieldRatio < 0.999) {
+    const cx = drawX + p.w * 0.5;
+    const cy = drawY + p.h * 0.5;
+    const barW = 46;
+    const barH = 6;
+    const bx = cx - barW * 0.5;
+    const by = drawY - 12;
+    const gaugeColor = shieldRatio > 0.5 ? "#38bdf8" : (shieldRatio > 0.25 ? "#fbbf24" : "#fb7185");
+
+    if (p.shielding && !p.burnedOut) {
+      const shieldRadius = 18 + shieldRatio * 16;
+      ctx.save();
+      ctx.strokeStyle = gaugeColor;
+      ctx.fillStyle = shieldRatio > 0.5
+        ? "rgba(56, 189, 248, 0.16)"
+        : (shieldRatio > 0.25 ? "rgba(251, 191, 36, 0.18)" : "rgba(251, 113, 133, 0.22)");
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx, cy, shieldRadius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+    ctx.fillRect(bx, by, barW, barH);
+    ctx.fillStyle = gaugeColor;
+    ctx.fillRect(bx, by, barW * shieldRatio, barH);
+    ctx.strokeStyle = "rgba(226, 232, 240, 0.5)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, by, barW, barH);
+  }
+
+  // ガードブレイク（ゲージ0）時のみスタン星＆タイマーを表示
+  if (showStunMotion) {
+    const cx = drawX + p.w * 0.5;
+    const topY = drawY - 14;
+    const angle = nowMs * 0.012;
+    ctx.save();
+    ctx.strokeStyle = "#facc15";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(cx, topY, 16, 5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    for (let s = 0; s < 2; s++) {
+      const a = angle + s * Math.PI;
+      const sx = cx + Math.cos(a) * 16;
+      const sy = topY + Math.sin(a) * 5;
+      ctx.fillStyle = "#fde047";
+      ctx.beginPath();
+      ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.font = "bold 11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#fde047";
+    const label = p.burnedOut
+      ? `💫 ガードブレイク ${stunSec.toFixed(1)}s`
+      : (p.frozen ? `❄️ 凍結 ${stunSec.toFixed(1)}s` : `💫 スタン ${stunSec.toFixed(1)}s`);
+    ctx.fillText(label, cx, drawY - 38);
+    ctx.restore();
   }
 
   if (p.smashPendingStop && !p.smashCharging) {
     ctx.fillStyle = "#38bdf8";
     ctx.font = "bold 11px sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("停止待ち...", p.x + p.w * 0.5, p.y - 24);
+    ctx.fillText("停止待ち...", drawX + p.w * 0.5, drawY - 24);
     ctx.textAlign = "left";
   }
 
   if (p.smashCharging) {
     const ratio = Math.min(1, p.smashChargeRatio || 0);
     const barW = 44;
-    const bx = p.x + p.w * 0.5 - barW * 0.5;
-    const by = p.y - 16;
+    const bx = drawX + p.w * 0.5 - barW * 0.5;
+    const by = drawY - 16;
     ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
     ctx.fillRect(bx, by, barW, 6);
     ctx.fillStyle = ratio >= 0.85 ? "#fde047" : "#fb923c";
@@ -130,7 +257,7 @@ function drawPlayerEntity(p, nowMs = performance.now()) {
   ctx.font = "bold 11px sans-serif";
   ctx.textAlign = "center";
   ctx.fillStyle = "#f8fafc";
-  ctx.fillText(badgeParts.join("・"), p.x + p.w * 0.5, p.y - 22);
+  ctx.fillText(badgeParts.join("・"), drawX + p.w * 0.5, drawY - 22);
   ctx.textAlign = "left";
   ctx.restore();
 }
@@ -235,13 +362,14 @@ function drawHudCards() {
   if (rolesToShow.length === 0) return;
 
   const cardW = 225;
-  const cardH = 74;
+  const cardH = 78;
   const gap = 14;
   const totalW = rolesToShow.length * cardW + Math.max(0, rolesToShow.length - 1) * gap;
   const startX = Math.max(16, (canvas.width - totalW) * 0.5);
   const y = canvas.height - cardH - 12;
   const maxMp = typeof MAX_MP !== "undefined" ? MAX_MP : 100;
   const maxUlt = typeof ULTIMATE_MAX_GAUGE !== "undefined" ? ULTIMATE_MAX_GAUGE : 500;
+  const maxShield = typeof MAX_SHIELD !== "undefined" ? MAX_SHIELD : 160;
 
   rolesToShow.forEach((r, idx) => {
     const p = players[r];
@@ -252,6 +380,8 @@ function drawHudCards() {
     const name = getDisplayNameOfRole(r);
     const stocks = Math.max(0, Number(p.stocks) || 0);
     const pct = Math.max(0, Math.floor(p.percent || 0));
+    const curShield = Math.max(0, Number(p.shieldHp ?? maxShield));
+    const shRatio = Math.max(0, Math.min(1, curShield / maxShield));
 
     ctx.save();
     ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
@@ -277,32 +407,68 @@ function drawHudCards() {
 
     ctx.font = "bold 24px sans-serif";
     ctx.fillStyle = pct >= 120 ? "#fb7185" : (pct >= 70 ? "#fbbf24" : "#f8fafc");
-    ctx.fillText(`${pct}%`, x + 10, y + 48);
+    ctx.fillText(`${pct}%`, x + 10, y + 50);
 
     const subX = x + 92;
-    const subY = y + 32;
+    const subY = y + 26;
     const subW = cardW - 104;
-    ctx.fillStyle = "rgba(30, 41, 59, 0.9)";
-    ctx.fillRect(subX, subY, subW, 7);
+
+    // ガードゲージバー（常時視認）
+    ctx.fillStyle = "rgba(30, 41, 59, 0.92)";
+    ctx.fillRect(subX, subY, subW, 6);
+    ctx.fillStyle = shRatio > 0.5 ? "#38bdf8" : (shRatio > 0.25 ? "#fbbf24" : "#fb7185");
+    ctx.fillRect(subX, subY, subW * shRatio, 6);
+
+    // MP / 必殺ゲージバー
+    const gauge2Y = y + 36;
+    ctx.fillStyle = "rgba(30, 41, 59, 0.92)";
+    ctx.fillRect(subX, gauge2Y, subW, 6);
+    const trailObj = (typeof hudGaugeTrail !== "undefined" && hudGaugeTrail[r]) ? hudGaugeTrail[r] : null;
     if (p.charKey === "elementalist") {
       const mpRatio = Math.max(0, Math.min(1, (p.mp || 0) / maxMp));
+      const trailRatio = trailObj ? Math.max(mpRatio, trailObj.ratio) : mpRatio;
+      if (trailRatio > mpRatio) {
+        ctx.fillStyle = "rgba(251, 113, 133, 0.78)";
+        ctx.fillRect(subX, gauge2Y, subW * trailRatio, 6);
+      }
       const mInfo = (typeof MAGIC_INFO !== "undefined" && MAGIC_INFO && MAGIC_INFO[p.magicMode]) ? MAGIC_INFO[p.magicMode] : { color: "#c084fc", label: p.magicMode || "火" };
       ctx.fillStyle = mInfo.color;
-      ctx.fillRect(subX, subY, subW * mpRatio, 7);
+      ctx.fillRect(subX, gauge2Y, subW * mpRatio, 6);
       ctx.font = "bold 10px sans-serif";
-      ctx.fillStyle = "#e2e8f0";
-      ctx.fillText(`MP ${Math.floor(p.mp || 0)} [${mInfo.label}]`, subX, y + 62);
+      ctx.fillStyle = p.burnedOut ? "#fb7185" : "#e2e8f0";
+      ctx.fillText(
+        p.burnedOut
+          ? `盾 BREAK (${Math.ceil((p.stun || 0) / 60)}s)`
+          : `盾 ${Math.round(shRatio * 100)}% / MP ${Math.floor(p.mp || 0)}`,
+        subX,
+        y + 62
+      );
     } else if (!isUltimatesDisabled()) {
       const ultRatio = Math.max(0, Math.min(1, (p.ultGauge || 0) / maxUlt));
-      ctx.fillStyle = ultRatio >= 1 ? "#fde047" : "#38bdf8";
-      ctx.fillRect(subX, subY, subW * ultRatio, 7);
+      const trailRatio = trailObj ? Math.max(ultRatio, trailObj.ratio) : ultRatio;
+      if (trailRatio > ultRatio) {
+        ctx.fillStyle = "rgba(251, 113, 133, 0.78)";
+        ctx.fillRect(subX, gauge2Y, subW * trailRatio, 6);
+      }
+      ctx.fillStyle = ultRatio >= 1 ? "#fde047" : "#a855f7";
+      ctx.fillRect(subX, gauge2Y, subW * ultRatio, 6);
       ctx.font = "bold 10px sans-serif";
-      ctx.fillStyle = ultRatio >= 1 ? "#fde047" : "#94a3b8";
-      ctx.fillText(ultRatio >= 1 ? "必殺 MAX (U)" : `必殺 ${Math.floor(p.ultGauge || 0)}/${maxUlt}`, subX, y + 62);
+      ctx.fillStyle = p.burnedOut ? "#fb7185" : (ultRatio >= 1 ? "#fde047" : "#cbd5e1");
+      ctx.fillText(
+        p.burnedOut
+          ? `盾 BREAK (${Math.ceil((p.stun || 0) / 60)}s)`
+          : `盾 ${Math.round(shRatio * 100)}% / ${ultRatio >= 1 ? "必殺MAX" : `必殺${Math.floor(p.ultGauge || 0)}`}`,
+        subX,
+        y + 62
+      );
     } else {
       ctx.font = "bold 10px sans-serif";
-      ctx.fillStyle = "#94a3b8";
-      ctx.fillText(`盾 ${Math.max(0, Math.round(p.shieldHp || 0))}`, subX, y + 62);
+      ctx.fillStyle = p.burnedOut ? "#fb7185" : "#bae6fd";
+      ctx.fillText(
+        p.burnedOut ? `盾 BREAK (${Math.ceil((p.stun || 0) / 60)}s)` : `盾 ${Math.round(shRatio * 100)}%`,
+        subX,
+        y + 62
+      );
     }
 
     ctx.restore();
@@ -458,7 +624,11 @@ function drawPhaseOverlay() {
 function draw(nowMs = performance.now()) {
   if (!ctx || !canvas) return;
   const st = getCurrentStage();
-  if (typeof drawStage === "function") drawStage(st);
+  if (typeof drawStage === "function") {
+    drawStage(st);
+  } else {
+    drawFallbackStage(st);
+  }
 
   if (phase === "playing" || phase === "gameover") {
     if (typeof drawTrapsAndEffects === "function") drawTrapsAndEffects();
