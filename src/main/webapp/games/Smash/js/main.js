@@ -77,6 +77,8 @@ const SAFE_COLOR_CHOICES = (typeof PLAYER_COLOR_CHOICES !== "undefined" && Array
       { hex: "#f97316", name: "オレンジ" }
     ];
 
+const CHAT_HISTORY_STORAGE_PREFIX = "smash_chat_history_v1:";
+
 function normalizeBotLevel(raw) {
   const num = Number(raw);
   if (!Number.isFinite(num)) return 5;
@@ -823,7 +825,7 @@ function handleServerSocketMessage(data) {
     }
 
     case "chat": {
-      pushChatMessage(data);
+      pushChatMessage(data, true);
       break;
     }
 
@@ -857,6 +859,7 @@ if (typeof connectToPassphrase !== "function") {
       if (typeof activeRankedPair !== "undefined") activeRankedPair = null;
     }
 
+    restoreChatHistoryForCurrentRoom();
     syncActivePlayersFromRoles();
     if (phase !== "playing") {
       positionPlayersAtSpawn();
@@ -1207,12 +1210,57 @@ function clearTimers() {
   if (resultTimer) { clearInterval(resultTimer); resultTimer = null; }
 }
 
-function clearChatMessages() {
+function getCurrentChatStorageKey() {
+  const roomKey = isPracticeMode
+    ? "practice"
+    : (currentPassphrase ? `room_${currentPassphrase}` : "lobby");
+  return `${CHAT_HISTORY_STORAGE_PREFIX}${roomKey}`;
+}
+
+function loadSavedChatHistory(storageKey = getCurrentChatStorageKey()) {
+  try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveChatHistoryItem(msg, storageKey = getCurrentChatStorageKey()) {
+  if (!msg) return;
+  const text = String(msg.text || "").trim().slice(0, 80);
+  if (!text) return;
+
+  const entry = {
+    sender: sanitizePlayerName(msg.sender || "Player", 1),
+    color: sanitizeColorHex(msg.color || "#38bdf8", 1),
+    title: (typeof TITLE_CATALOG !== "undefined" && TITLE_CATALOG[msg.title]) ? msg.title : null,
+    text
+  };
+
+  try {
+    const list = loadSavedChatHistory(storageKey);
+    list.push(entry);
+    while (list.length > 80) {
+      list.shift();
+    }
+    sessionStorage.setItem(storageKey, JSON.stringify(list));
+  } catch (_) {}
+}
+
+function clearChatMessages(clearStored = false) {
+  if (clearStored) {
+    try {
+      sessionStorage.removeItem(getCurrentChatStorageKey());
+    } catch (_) {}
+  }
   if (!chatLogEl) return;
   chatLogEl.innerHTML = `<div class="chat-empty">コメントなし</div>`;
 }
 
-function pushChatMessage(msg) {
+function renderChatMessageDom(msg) {
   if (!chatLogEl || !msg) return;
   const senderName = sanitizePlayerName(msg.sender || "Player", 1);
   const senderColor = sanitizeColorHex(msg.color || "#38bdf8", 1);
@@ -1254,31 +1302,51 @@ function pushChatMessage(msg) {
   chatLogEl.scrollTop = chatLogEl.scrollHeight;
 }
 
+function restoreChatHistoryForCurrentRoom() {
+  clearChatMessages(false);
+  const history = loadSavedChatHistory();
+  for (const item of history) {
+    renderChatMessageDom(item);
+  }
+}
+
+function pushChatMessage(msg, persist = true) {
+  if (!msg) return;
+  const text = String(msg.text || "").trim().slice(0, 80);
+  if (!text) return;
+
+  const normalized = {
+    sender: sanitizePlayerName(msg.sender || "Player", 1),
+    color: sanitizeColorHex(msg.color || "#38bdf8", 1),
+    title: (typeof TITLE_CATALOG !== "undefined" && TITLE_CATALOG[msg.title]) ? msg.title : null,
+    text
+  };
+
+  if (persist) {
+    saveChatHistoryItem(normalized);
+  }
+  renderChatMessageDom(normalized);
+}
+
 function sendChatMessage() {
   if (!chatInputEl) return;
   const text = chatInputEl.value.trim().slice(0, 80);
   if (!text) return;
 
   const curTitle = typeof equippedTitle !== "undefined" ? equippedTitle : "rookie";
-
-  if (isPracticeMode || !ws || ws.readyState !== WebSocket.OPEN) {
-    pushChatMessage({
-      sender: sanitizePlayerName(myName, myRole || 1),
-      color: sanitizeColorHex(myColor, myRole || 1),
-      title: curTitle,
-      text
-    });
-    chatInputEl.value = "";
-    return;
-  }
-
-  ws.send(JSON.stringify({
+  const payload = {
     type: "chat",
     sender: sanitizePlayerName(myName, myRole || 1),
     color: sanitizeColorHex(myColor, myRole || 1),
     title: curTitle,
     text
-  }));
+  };
+
+  pushChatMessage(payload, true);
+
+  if (!isPracticeMode && ws && ws.readyState === WebSocket.OPEN) {
+    safeWsSend(payload);
+  }
   chatInputEl.value = "";
 }
 
@@ -2101,7 +2169,7 @@ function startTenSecondCountdown() {
 
 function beginActualMatch() {
   clearTimers();
-  clearChatMessages();
+  restoreChatHistoryForCurrentRoom();
   isPracticeReady = false;
   isPracticeStopped = false;
   phase = "playing";
@@ -2279,6 +2347,7 @@ function startPracticeMode() {
   readyRoles.clear();
   spectatorRoles.clear();
   phase = "map_select";
+  restoreChatHistoryForCurrentRoom();
   resetPlayersForNewMatch();
   syncActivePlayersFromRoles();
   positionPlayersAtSpawn();
@@ -2842,6 +2911,7 @@ function enterArenaFromGate() {
     const urlRoom = new URL(location.href).searchParams.get("room");
     connectToPassphrase(urlRoom ? sanitizePassphrase(urlRoom) : "", false);
   } else {
+    restoreChatHistoryForCurrentRoom();
     updatePassphraseUI();
     updateLoopUI();
   }
@@ -3054,6 +3124,7 @@ function init() {
   populateCharSelects();
   populateStageSelect();
   populateBotLevelSelect();
+  restoreChatHistoryForCurrentRoom();
 
   if (
     typeof syncTitleUnlockConditions === "function" &&
