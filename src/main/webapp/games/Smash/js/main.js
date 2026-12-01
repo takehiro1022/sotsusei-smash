@@ -370,6 +370,468 @@ if (typeof sendHitFromActorToTarget !== "function") {
   };
 }
 
+function buildSmashWsUrl(roomName) {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const encodedRoom = encodeURIComponent(roomName || "lobby");
+
+  // "/卒制/games/Smash/index.html" -> "/%E5%8D%92%E5%88%B6"
+  const parts = (location.pathname || "/").split("/").filter(Boolean);
+  const contextRoot = parts.length > 0 ? `/${parts[0]}` : "";
+
+  return `${protocol}//${location.host}${contextRoot}/smash-ws?room=${encodedRoom}`;
+}
+
+function safeWsSend(payload) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(typeof payload === "string" ? payload : JSON.stringify(payload));
+  } catch (_) {}
+}
+
+function sendHelloPacket() {
+  if (isPracticeMode || !ws || ws.readyState !== WebSocket.OPEN) return;
+  safeWsSend({
+    type: "hello",
+    role: myRole,
+    room: currentPassphrase || "lobby",
+    name: sanitizePlayerName(myName, myRole || 1),
+    color: sanitizeColorHex(myColor, myRole || 1),
+    rating: typeof myRating !== "undefined" ? myRating : 1500,
+    title: typeof equippedTitle !== "undefined" ? equippedTitle : "rookie",
+    charKey: selectedChar,
+    stageKey: currentStageKey,
+    mode: gameMode,
+    phase,
+    ready: myRole > 0 ? readyRoles.has(myRole) : false
+  });
+}
+
+window.sendProfileSync = function sendProfileSync() {
+  if (isPracticeMode || myRole <= 0) return;
+  safeWsSend({
+    type: "profile",
+    role: myRole,
+    name: sanitizePlayerName(myName, myRole),
+    color: sanitizeColorHex(myColor, myRole),
+    rating: typeof myRating !== "undefined" ? myRating : 1500,
+    title: typeof equippedTitle !== "undefined" ? equippedTitle : "rookie"
+  });
+};
+
+window.sendCharChange = function sendCharChange() {
+  if (isPracticeMode || myRole <= 0) return;
+  safeWsSend({
+    type: "char",
+    role: myRole,
+    charKey: selectedChar
+  });
+};
+
+window.sendLoopStateSync = function sendLoopStateSync() {
+  if (isPracticeMode || myRole <= 0) return;
+  safeWsSend({
+    type: "loop_state",
+    role: myRole,
+    phase,
+    stageKey: currentStageKey,
+    mode: gameMode,
+    readyRoles: [...readyRoles],
+    spectatorRoles: [...spectatorRoles]
+  });
+};
+
+window.sendCloneSync = function sendCloneSync(cl) {
+  if (isPracticeMode || myRole <= 0 || !cl) return;
+  safeWsSend({
+    type: "clone_sync",
+    role: myRole,
+    clone: cl
+  });
+};
+
+window.sendMyState = function sendMyState(p, force = false) {
+  if (isPracticeMode || !p || myRole <= 0 || isSpectator) return;
+  const now = performance.now();
+  if (!force && now - lastStateSentAt < 33) return;
+  lastStateSentAt = now;
+
+  safeWsSend({
+    type: "state",
+    role: p.role || myRole,
+    state: {
+      x: p.x,
+      y: p.y,
+      vx: p.vx,
+      vy: p.vy,
+      facing: p.facing,
+      jumps: p.jumps,
+      onGround: p.onGround,
+      percent: p.percent,
+      stocks: p.stocks,
+      active: p.active,
+      spectator: p.spectator,
+      charKey: p.charKey,
+      atkTimer: p.atkTimer,
+      atkType: p.atkType,
+      atkDir: p.atkDir,
+      hasHit: p.hasHit,
+      smashCharging: p.smashCharging,
+      smashChargeRatio: p.smashChargeRatio,
+      enhanceLevel: p.enhanceLevel,
+      hammerCharge: p.hammerCharge,
+      critReady: p.critReady,
+      critActive: p.critActive,
+      mp: p.mp,
+      magicMode: p.magicMode,
+      trapMode: p.trapMode,
+      frozen: p.frozen,
+      stun: p.stun,
+      shielding: p.shielding,
+      shieldHp: p.shieldHp,
+      burnedOut: p.burnedOut,
+      ultGauge: p.ultGauge,
+      invincibleTimer: p.invincibleTimer,
+      name: p.name,
+      color: p.color,
+      rating: p.rating,
+      title: p.title
+    }
+  });
+};
+
+function applyRemotePlayerState(roleNum, st) {
+  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  if (!Number.isInteger(roleNum) || roleNum < 1 || roleNum > maxP || roleNum === myRole || !st) return;
+  const target = players[roleNum];
+  if (!target) return;
+
+  if (typeof st.x === "number") target.x = st.x;
+  if (typeof st.y === "number") target.y = st.y;
+  if (typeof st.vx === "number") target.vx = st.vx;
+  if (typeof st.vy === "number") target.vy = st.vy;
+  if (typeof st.facing === "number") target.facing = st.facing;
+  if (typeof st.jumps === "number") target.jumps = st.jumps;
+  if (typeof st.onGround === "boolean") target.onGround = st.onGround;
+  if (typeof st.percent === "number") target.percent = st.percent;
+  if (typeof st.stocks === "number") target.stocks = st.stocks;
+  if (typeof st.active === "boolean") target.active = st.active;
+  if (typeof st.spectator === "boolean") target.spectator = st.spectator;
+  if (typeof st.charKey === "string") target.charKey = st.charKey;
+  if (typeof st.atkTimer === "number") target.atkTimer = st.atkTimer;
+  if (typeof st.atkType === "string" || st.atkType === null) target.atkType = st.atkType;
+  if (typeof st.atkDir === "string") target.atkDir = st.atkDir;
+  if (typeof st.hasHit === "boolean") target.hasHit = st.hasHit;
+  if (typeof st.smashCharging === "boolean") target.smashCharging = st.smashCharging;
+  if (typeof st.smashChargeRatio === "number") target.smashChargeRatio = st.smashChargeRatio;
+  if (typeof st.enhanceLevel === "number") target.enhanceLevel = st.enhanceLevel;
+  if (typeof st.hammerCharge === "number") target.hammerCharge = st.hammerCharge;
+  if (typeof st.critReady === "boolean") target.critReady = st.critReady;
+  if (typeof st.critActive === "boolean") target.critActive = st.critActive;
+  if (typeof st.mp === "number") target.mp = st.mp;
+  if (typeof st.magicMode === "string") target.magicMode = st.magicMode;
+  if (typeof st.trapMode === "string") target.trapMode = st.trapMode;
+  if (typeof st.frozen === "boolean") target.frozen = st.frozen;
+  if (typeof st.stun === "number") target.stun = st.stun;
+  if (typeof st.shielding === "boolean") target.shielding = st.shielding;
+  if (typeof st.shieldHp === "number") target.shieldHp = st.shieldHp;
+  if (typeof st.burnedOut === "boolean") target.burnedOut = st.burnedOut;
+  if (typeof st.ultGauge === "number") target.ultGauge = st.ultGauge;
+  if (typeof st.invincibleTimer === "number") target.invincibleTimer = st.invincibleTimer;
+  if (typeof st.name === "string") target.name = sanitizePlayerName(st.name, roleNum);
+  if (typeof st.color === "string") target.color = sanitizeColorHex(st.color, roleNum);
+  if (typeof st.rating === "number") target.rating = st.rating;
+  if (typeof st.title === "string") target.title = st.title;
+}
+
+function handleServerSocketMessage(data) {
+  if (!data || typeof data !== "object") return;
+  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+
+  switch (data.type) {
+    case "role": {
+      myRole = Number(data.role) || 0;
+      isRoomFullBlocked = false;
+      if (myRole >= 1 && myRole <= maxP && players[myRole]) {
+        players[myRole].name = sanitizePlayerName(myName, myRole);
+        players[myRole].color = sanitizeColorHex(myColor, myRole);
+        players[myRole].charKey = selectedChar;
+        if (typeof myRating !== "undefined") players[myRole].rating = myRating;
+        if (typeof equippedTitle !== "undefined") players[myRole].title = equippedTitle;
+      }
+      if (!activeRoles.includes(myRole) && myRole > 0) {
+        activeRoles = [...activeRoles, myRole].sort((a, b) => a - b);
+      }
+      syncActivePlayersFromRoles();
+      updatePassphraseUI();
+      updateLoopUI();
+      break;
+    }
+
+    case "room": {
+      const incomingRoles = Array.isArray(data.roles)
+        ? data.roles.map(Number).filter(r => Number.isInteger(r) && r >= 1)
+        : [];
+      for (const r of incomingRoles) {
+        if (r !== myRole) seenPeerRoles.add(r);
+      }
+      activeRoles = incomingRoles.sort((a, b) => a - b);
+      syncReadyRolesToActive();
+      syncActivePlayersFromRoles();
+      ensureNonConflictingColor();
+      if (phase !== "playing") {
+        positionPlayersAtSpawn();
+      }
+      updatePassphraseUI();
+      updateLoopUI();
+      break;
+    }
+
+    case "leave": {
+      const leftRole = Number(data.role);
+      if (leftRole > 0) {
+        seenPeerRoles.delete(leftRole);
+        readyRoles.delete(leftRole);
+        spectatorRoles.delete(leftRole);
+        activeRoles = activeRoles.filter(r => r !== leftRole);
+        if (typeof rankedQueueEntries !== "undefined" && rankedQueueEntries) {
+          delete rankedQueueEntries[leftRole];
+        }
+        if (leftRole >= 1 && leftRole <= maxP && players[leftRole]) {
+          players[leftRole].active = false;
+        }
+        if (phase === "playing") {
+          checkMatchEndCondition();
+        }
+      }
+      syncActivePlayersFromRoles();
+      updatePassphraseUI();
+      updateLoopUI();
+      break;
+    }
+
+    case "full": {
+      isRoomFullBlocked = true;
+      setStatusBanner("満員のため入室できませんでした");
+      syncActivePlayersFromRoles();
+      updatePassphraseUI();
+      updateLoopUI();
+      break;
+    }
+
+    case "hello":
+    case "profile": {
+      const r = Number(data.role);
+      if (r >= 1 && r <= maxP && players[r]) {
+        seenPeerRoles.add(r);
+        if (typeof data.name === "string") players[r].name = sanitizePlayerName(data.name, r);
+        if (typeof data.color === "string") players[r].color = sanitizeColorHex(data.color, r);
+        if (typeof data.rating === "number") players[r].rating = data.rating;
+        if (typeof data.title === "string") players[r].title = data.title;
+        if (typeof data.charKey === "string") {
+          players[r].charKey = data.charKey;
+          players[r].jumps = getMaxJumpsForPlayer(players[r]);
+        }
+      }
+      if (data.type === "hello" && myRole > 0) {
+        sendProfileSync();
+        if (isHost()) sendLoopStateSync();
+      }
+      updatePassphraseUI();
+      updateLoopUI();
+      break;
+    }
+
+    case "char": {
+      const r = Number(data.role);
+      if (r >= 1 && r <= maxP && players[r] && typeof data.charKey === "string") {
+        players[r].charKey = data.charKey;
+        players[r].jumps = getMaxJumpsForPlayer(players[r]);
+      }
+      break;
+    }
+
+    case "stage": {
+      if (typeof data.stageKey === "string") {
+        setStage(data.stageKey, false);
+      }
+      break;
+    }
+
+    case "mode": {
+      if (typeof data.mode === "string") {
+        setMode(data.mode, false);
+      }
+      break;
+    }
+
+    case "ready_state": {
+      const r = Number(data.role);
+      if (r > 0) {
+        if (data.ready) readyRoles.add(r);
+        else readyRoles.delete(r);
+        checkAllReadyAndStartCountdown();
+      }
+      break;
+    }
+
+    case "loop_state": {
+      if (typeof data.stageKey === "string" && data.stageKey !== currentStageKey) {
+        setStage(data.stageKey, false);
+      }
+      if (typeof data.mode === "string" && data.mode !== gameMode) {
+        setMode(data.mode, false);
+      }
+      if (Array.isArray(data.readyRoles)) {
+        readyRoles = new Set(data.readyRoles.map(Number).filter(Boolean));
+      }
+      if (Array.isArray(data.spectatorRoles)) {
+        spectatorRoles = new Set(data.spectatorRoles.map(Number).filter(Boolean));
+        isSpectator = spectatorRoles.has(myRole);
+      }
+      if (typeof data.phase === "string" && data.phase !== phase) {
+        if (data.phase === "countdown" && phase !== "playing") {
+          startTenSecondCountdown();
+        } else if (data.phase === "playing" && phase !== "playing") {
+          beginActualMatch();
+        } else if (data.phase === "map_select" || data.phase === "char_select") {
+          phase = data.phase;
+          updateLoopUI();
+          updatePassphraseUI();
+        }
+      } else {
+        checkAllReadyAndStartCountdown();
+      }
+      break;
+    }
+
+    case "state": {
+      applyRemotePlayerState(Number(data.role), data.state);
+      break;
+    }
+
+    case "clone_sync": {
+      const r = Number(data.role);
+      if (r > 0 && data.clone) {
+        clones[r] = data.clone;
+      }
+      break;
+    }
+
+    case "hit": {
+      const targetRole = Number(data.targetRole);
+      if (targetRole === myRole && !isSpectator) {
+        const me = players[myRole];
+        if (me && me.active && (me.stocks || 0) > 0 && (me.invincibleTimer || 0) <= 0) {
+          if (me.shielding && !(data.meta && data.meta.pierceGuard)) {
+            me.shieldHp = Math.max(0, (me.shieldHp || 100) - (data.dmg || 8) * 1.6);
+            if (me.shieldHp <= 0 && typeof triggerBurnout === "function") triggerBurnout(me);
+          } else {
+            if (me.charKey === "hammer" && typeof handleHammerIncomingHit === "function") {
+              handleHammerIncomingHit(
+                me,
+                Boolean(data.meta && data.meta.wasSmash),
+                Boolean(data.meta && data.meta.wasLight),
+                performance.now()
+              );
+            }
+            me.percent = Math.min(999, (me.percent || 0) + (data.dmg || 8));
+            if (data.effect === "freeze") {
+              me.frozen = true;
+              me.stun = Math.max(me.stun || 0, 55);
+            } else if (data.effect === "trap_stun_2s") {
+              me.stun = Math.max(me.stun || 0, 120);
+            } else if (data.effect === "burn") {
+              burnDebuffs.push({ targetRole: myRole, dmgPerTick: 4, ticksLeft: 3, tickTimer: 0 });
+            } else if ((data.basePower || 0) > 0) {
+              me.stun = Math.max(me.stun || 0, 12);
+            }
+            const scale = 1 + (me.percent || 0) / 75;
+            const power = (data.basePower || 0) * scale * 0.65;
+            const dir = (data.hitDir || 1) >= 0 ? 1 : -1;
+            if (power > 0) {
+              me.vx = dir * power;
+              me.vy = -Math.max(3.5, power * (data.upAngleMult || 0.65));
+              me.onGround = false;
+            }
+            sendMyState(me, true);
+          }
+        }
+      }
+      break;
+    }
+
+    case "projectile": {
+      if (data.proj) projectiles.push(data.proj);
+      break;
+    }
+
+    case "beam": {
+      if (data.beam) beams.push(data.beam);
+      break;
+    }
+
+    case "ring": {
+      if (data.ring) ringEffects.push(data.ring);
+      break;
+    }
+
+    case "trap_place": {
+      if (data.trap) traps.push(data.trap);
+      break;
+    }
+
+    case "trap_detonate": {
+      if (data.trapId) {
+        traps = traps.filter(t => t.id !== data.trapId);
+      }
+      if (data.effectObj) trapEffects.push(data.effectObj);
+      break;
+    }
+
+    case "ult_fx": {
+      if (data.fx) ultEffects.push(data.fx);
+      break;
+    }
+
+    case "gameover": {
+      if (data.info && phase === "playing" && !gameOverSent) {
+        gameOverSent = true;
+        finishGame(data.info);
+      }
+      break;
+    }
+
+    case "ranked_queue": {
+      if (typeof rankedQueueEntries !== "undefined" && rankedQueueEntries && data.entry && data.entry.role) {
+        const r = Number(data.entry.role);
+        if (data.active === false) {
+          delete rankedQueueEntries[r];
+        } else {
+          rankedQueueEntries[r] = data.entry;
+        }
+        if (typeof updateRankedQueueUI === "function") updateRankedQueueUI();
+        if (typeof attemptNearestRatingMatch === "function") attemptNearestRatingMatch();
+      }
+      break;
+    }
+
+    case "ranked_matched": {
+      if (data.pair) {
+        startRankedPairMatch(data.pair);
+      }
+      break;
+    }
+
+    case "chat": {
+      pushChatMessage(data);
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
 if (typeof connectToPassphrase !== "function") {
   window.connectToPassphrase = function connectToPassphrase(phrase, resetState = true) {
     const cleanPhrase = sanitizePassphrase(phrase);
@@ -380,6 +842,7 @@ if (typeof connectToPassphrase !== "function") {
     entryBlockedByHost = false;
     isRoomFullBlocked = false;
     isSpectator = false;
+    seenPeerRoles.clear();
 
     if (resetState) {
       clearTimers();
@@ -390,16 +853,8 @@ if (typeof connectToPassphrase !== "function") {
     }
 
     if (isRankedRoom()) {
-      myRole = myRole || 1;
-      activeRoles = activeRoles.length > 0 ? activeRoles : [myRole];
       if (typeof isInRankedQueue !== "undefined") isInRankedQueue = false;
       if (typeof activeRankedPair !== "undefined") activeRankedPair = null;
-    } else if (cleanPhrase !== "") {
-      myRole = myRole || 1;
-      activeRoles = activeRoles.length > 0 ? activeRoles : [myRole];
-    } else {
-      myRole = 0;
-      activeRoles = [];
     }
 
     syncActivePlayersFromRoles();
@@ -408,30 +863,28 @@ if (typeof connectToPassphrase !== "function") {
     }
 
     try {
-      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${protocol}//${location.host}/smash-ws?room=${encodeURIComponent(cleanPhrase || "lobby")}`;
+      const wsUrl = buildSmashWsUrl(cleanPhrase || "lobby");
       if (ws && ws.readyState <= WebSocket.OPEN) {
         try { ws.close(); } catch (_) {}
       }
       const nextWs = new WebSocket(wsUrl);
       nextWs.addEventListener("open", () => {
-        nextWs.send(JSON.stringify({
-          type: "hello",
-          room: cleanPhrase || "lobby",
-          name: sanitizePlayerName(myName, myRole || 1),
-          color: sanitizeColorHex(myColor, myRole || 1),
-          rating: typeof myRating !== "undefined" ? myRating : 1500,
-          title: typeof equippedTitle !== "undefined" ? equippedTitle : "rookie",
-          charKey: selectedChar
-        }));
+        sendHelloPacket();
       });
       nextWs.addEventListener("message", (ev) => {
         try {
           const data = JSON.parse(ev.data);
-          if (data && data.type === "chat") {
-            pushChatMessage(data);
-          }
+          handleServerSocketMessage(data);
         } catch (_) {}
+      });
+      nextWs.addEventListener("close", () => {
+        if (ws === nextWs) {
+          myRole = 0;
+          activeRoles = [];
+          syncActivePlayersFromRoles();
+          updatePassphraseUI();
+          updateLoopUI();
+        }
       });
       nextWs.addEventListener("error", () => {
         // WebSocketサーバー未起動・未接続でもローカル画面遷移は維持する

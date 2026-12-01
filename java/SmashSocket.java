@@ -205,11 +205,6 @@ public class SmashSocket {
         if (trimmed.length() > MAX_ROOM_ID_LENGTH) {
             trimmed = trimmed.substring(0, MAX_ROOM_ID_LENGTH);
         }
-
-        // 内部予約名との衝突を防止
-        if (RANKED_ROOM_ID.equals(trimmed)) {
-            return DEFAULT_ROOM;
-        }
         return trimmed;
     }
 

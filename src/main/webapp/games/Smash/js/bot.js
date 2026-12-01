@@ -157,7 +157,6 @@ function getBotInputForLevel(bot, target, level, nowMs) {
     ? canJumpDuringSmashState(bot)
     : !bot.smashCharging;
 
-  // ステージ端や落下時の復帰処理
   const recoveryUrgent = (!bot.onGround && (!support.hasSupportBelow || outsideSupportX || tooLowY)) || nearScreenEdge;
   if (recoveryUrgent) {
     const rec = createEmptyBotInput();
@@ -171,7 +170,6 @@ function getBotInputForLevel(bot, target, level, nowMs) {
     return rec;
   }
 
-  // スマッシュ溜め中の解放判定
   if (bot.smashCharging) {
     const rel = createEmptyBotInput();
     const heldMs = nowMs - (bot.smashChargeStart || nowMs);
@@ -200,7 +198,6 @@ function getBotInputForLevel(bot, target, level, nowMs) {
   botAiState.decisionCooldown = Math.max(0, profile.decisionInterval - 1);
   const input = createEmptyBotInput();
 
-  // 相手が自分より低い台にいる場合：すり抜け床なら降りる、または端から向かう
   const targetBelow = dy > 24;
   const targetAbove = dy < -28;
   const onDropablePlatform = bot.onGround && (support.supportKind === "platform" || support.supportKind === "moving");
@@ -214,14 +211,12 @@ function getBotInputForLevel(bot, target, level, nowMs) {
       else input.left = true;
     }
   } else {
-    // 通常の接近・追尾移動
     if (distX > botAiState.desiredSpacing || targetBelow) {
       if (dx > 0) input.right = true;
       else if (dx < 0) input.left = true;
     }
   }
 
-  // 相手が上にいる場合や、横移動で詰まっている場合のジャンプ
   if (canJumpNow && bot.onGround && botAiState.jumpCooldown <= 0) {
     if (targetAbove && distX < 280) {
       input.jump = true;
@@ -237,7 +232,6 @@ function getBotInputForLevel(bot, target, level, nowMs) {
     }
   }
 
-  // ガード判断
   const enemyAttackingNear = (target.atkTimer > 0 || target.smashCharging) && distX < 105 && distY < 64;
   if (enemyAttackingNear && !bot.burnedOut && bot.shieldHp > 20) {
     if (Math.random() < profile.guardProb) {
@@ -247,7 +241,6 @@ function getBotInputForLevel(bot, target, level, nowMs) {
     }
   }
 
-  // 必殺技・キャラ固有技判断
   const ultDisabled = typeof isUltimatesDisabled === "function" ? isUltimatesDisabled() : false;
   if (!ultDisabled && typeof canUseUltimateAction === "function" && canUseUltimateAction(bot) && distX < 220 && distY < 110) {
     if (Math.random() < profile.ultProb) {
@@ -272,7 +265,6 @@ function getBotInputForLevel(bot, target, level, nowMs) {
     }
   }
 
-  // 弱攻撃・スマッシュ判断
   if (bot.cooldown <= 0 && bot.atkTimer <= 0) {
     const inCombo = botAiState.comboStep > 0 && botAiState.comboStep < profile.comboMax;
     const lightRangeX = bot.charKey === "mage" ? 280 : 82;
@@ -314,7 +306,6 @@ function updateBotEntity(bot, target, level, dtScale, nowMs) {
   const smashMaxChargeMs = typeof SMASH_MAX_CHARGE_MS !== "undefined" ? SMASH_MAX_CHARGE_MS : 1000;
   const maxFallSpeed = typeof EFFECTIVE_MAX_FALL_SPEED !== "undefined" ? EFFECTIVE_MAX_FALL_SPEED : 18;
   const gravityAccel = typeof EFFECTIVE_GRAVITY_ACCEL !== "undefined" ? EFFECTIVE_GRAVITY_ACCEL : 0.6;
-  const respawnInvFrames = typeof RESPAWN_INVINCIBLE_FRAMES !== "undefined" ? RESPAWN_INVINCIBLE_FRAMES : 120;
 
   const prevX = bot.x;
   const prevY = bot.y;
