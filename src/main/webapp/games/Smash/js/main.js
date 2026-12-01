@@ -234,7 +234,7 @@ function isRankedRoom() {
 
 function getRoomCapacity() {
   if (isPracticeMode) return 2;
-  if (isRankedRoom()) return typeof MAX_RANKED_ROOM_PLAYERS !== "undefined" ? MAX_RANKED_ROOM_PLAYERS : 8;
+  if (isRankedRoom()) return typeof MAX_RANKED_ROOM_PLAYERS !== "undefined" ? MAX_RANKED_ROOM_PLAYERS : 20;
   if (isPublicLobbyRoom()) return 30;
   return typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
 }
@@ -376,7 +376,6 @@ function buildSmashWsUrl(roomName) {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const encodedRoom = encodeURIComponent(roomName || "lobby");
 
-  // "/卒制/games/Smash/index.html" -> "/%E5%8D%92%E5%88%B6"
   const parts = (location.pathname || "/").split("/").filter(Boolean);
   const contextRoot = parts.length > 0 ? `/${parts[0]}` : "";
 
@@ -602,6 +601,12 @@ function handleServerSocketMessage(data) {
           players[leftRole].active = false;
         }
         if (phase === "playing") {
+          if (isRankedRoom() && typeof activeRankedPair !== "undefined" && activeRankedPair && !gameOverSent) {
+            const pairRoles = [Number(activeRankedPair.a), Number(activeRankedPair.b)].filter(Boolean);
+            if (pairRoles.includes(myRole) && pairRoles.includes(leftRole)) {
+              broadcastGameOver({ type: "player", winnerRole: myRole, reason: "opponent_left" });
+            }
+          }
           checkMatchEndCondition();
         }
       }
@@ -634,8 +639,20 @@ function handleServerSocketMessage(data) {
           players[r].jumps = getMaxJumpsForPlayer(players[r]);
         }
       }
+      if (r > 0 && typeof rankedRosterProfiles !== "undefined" && rankedRosterProfiles) {
+        const prev = rankedRosterProfiles[r] || {};
+        rankedRosterProfiles[r] = {
+          role: r,
+          name: typeof data.name === "string" ? sanitizePlayerName(data.name, r) : (prev.name || `Player${r}`),
+          rating: typeof data.rating === "number" ? data.rating : (prev.rating || (typeof DEFAULT_RATING !== "undefined" ? DEFAULT_RATING : 1500)),
+          title: typeof data.title === "string" ? data.title : (prev.title || "rookie")
+        };
+      }
       if (data.type === "hello" && myRole > 0) {
         sendProfileSync();
+        if (isRankedRoom() && typeof isInRankedQueue !== "undefined" && isInRankedQueue && typeof broadcastRankedQueueState === "function") {
+          broadcastRankedQueueState();
+        }
         if (isHost()) sendLoopStateSync();
       }
       updatePassphraseUI();
@@ -810,6 +827,14 @@ function handleServerSocketMessage(data) {
           delete rankedQueueEntries[r];
         } else {
           rankedQueueEntries[r] = data.entry;
+          if (typeof rankedRosterProfiles !== "undefined" && rankedRosterProfiles) {
+            rankedRosterProfiles[r] = {
+              role: r,
+              name: sanitizePlayerName(data.entry.name, r),
+              rating: Number(data.entry.rating) || (typeof DEFAULT_RATING !== "undefined" ? DEFAULT_RATING : 1500),
+              title: data.entry.title || "rookie"
+            };
+          }
         }
         if (typeof updateRankedQueueUI === "function") updateRankedQueueUI();
         if (typeof attemptNearestRatingMatch === "function") attemptNearestRatingMatch();
@@ -819,6 +844,12 @@ function handleServerSocketMessage(data) {
 
     case "ranked_matched": {
       if (data.pair) {
+        const a = Number(data.pair.a);
+        const b = Number(data.pair.b);
+        if (typeof lastRankedOpponentRole !== "undefined") {
+          if (myRole === a && b > 0) lastRankedOpponentRole = b;
+          else if (myRole === b && a > 0) lastRankedOpponentRole = a;
+        }
         startRankedPairMatch(data.pair);
       }
       break;
@@ -2928,7 +2959,8 @@ function applyInlineNicknameChange() {
   if (myRole >= 1 && myRole <= maxP && players[myRole]) {
     players[myRole].name = sanitizePlayerName(myName, myRole);
   }
-  if (typeof sendProfileSync === "function") sendProfileSync();
+  if (typeof syncMyRankedProfile === "function") syncMyRankedProfile();
+  else if (typeof sendProfileSync === "function") sendProfileSync();
   if (typeof updateRankedQueueUI === "function") updateRankedQueueUI();
 }
 
@@ -2967,7 +2999,8 @@ function bindUiEvents() {
         equippedTitle = nextT;
         syncTitleSelectStyle(titleSelectEl, equippedTitle);
         if (typeof saveRatingAndTitles === "function") saveRatingAndTitles();
-        if (typeof sendProfileSync === "function") sendProfileSync();
+        if (typeof syncMyRankedProfile === "function") syncMyRankedProfile();
+        else if (typeof sendProfileSync === "function") sendProfileSync();
         if (typeof updateRankedQueueUI === "function") updateRankedQueueUI();
       }
     });
