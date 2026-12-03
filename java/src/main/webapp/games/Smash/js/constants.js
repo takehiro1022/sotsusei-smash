@@ -45,7 +45,6 @@ const BLAST_TOP = -240;
 const BLAST_BOTTOM = 760;
 
 const CHAT_MAX_ITEMS = 40;
-let fixedHostThisPc = localStorage.getItem("smash_host_locked") === "1";
 
 const TITLE_CATALOG = {
   rookie: { id: "rookie", label: "🔰 駆け出し挑戦者", tier: "tier-rookie", desc: "初期称号" },
