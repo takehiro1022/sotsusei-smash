@@ -60,6 +60,17 @@ let rankedQueuedSinceMs = 0;
 let lastRankedOpponentRole = 0;
 let activeRankedPair = null;
 
+function persistRatingStateOnly() {
+  myPeakRating = Math.max(myPeakRating, myRating);
+  localStorage.setItem("smash_player_rating", String(myRating));
+  localStorage.setItem("smash_peak_rating", String(myPeakRating));
+  localStorage.setItem("smash_player_stats", JSON.stringify(myStats));
+  localStorage.setItem("smash_unlocked_titles", JSON.stringify(unlockedTitles));
+  localStorage.setItem("smash_equipped_title", equippedTitle);
+  rebuildTitleSelectOptions();
+  updateRatingBadge();
+}
+
 function saveRatingAndTitles() {
   myPeakRating = Math.max(myPeakRating, myRating);
   localStorage.setItem("smash_player_rating", String(myRating));
@@ -70,6 +81,32 @@ function saveRatingAndTitles() {
   syncTitleUnlockConditions();
   rebuildTitleSelectOptions();
   updateRatingBadge();
+}
+
+function syncRatingFromServerProfile(meData) {
+  if (!meData || typeof meData !== "object") return;
+  const serverRp = Number(meData.rating);
+  const serverPeak = Number(meData.peakRating);
+  const serverWins = Number(meData.wins);
+  const serverLosses = Number(meData.losses);
+
+  if (Number.isFinite(serverRp) && serverRp >= 100) {
+    myRating = Math.floor(serverRp);
+  }
+  if (Number.isFinite(serverPeak) && serverPeak >= 100) {
+    myPeakRating = Math.max(Math.floor(serverPeak), myRating);
+  } else {
+    myPeakRating = Math.max(myPeakRating, myRating);
+  }
+  if (Number.isFinite(serverWins) && serverWins >= 0 && Number.isFinite(serverLosses) && serverLosses >= 0) {
+    myStats.wins = Math.floor(serverWins);
+    myStats.losses = Math.floor(serverLosses);
+    myStats.matches = Math.max(myStats.matches || 0, myStats.wins + myStats.losses);
+  }
+  persistRatingStateOnly();
+  if (typeof syncMyRankedProfile === "function") {
+    syncMyRankedProfile();
+  }
 }
 
 function unlockTitleIfNeeded(titleId, newlyUnlockedList) {
@@ -354,6 +391,35 @@ function applyRankedResultDelta(info) {
   saveRatingAndTitles();
   syncMyRankedProfile();
 
+  if (!isPracticeMode && typeof ws !== "undefined" && ws && ws.readyState === WebSocket.OPEN) {
+    const myDisplayName = typeof getDisplayNameOfRole === "function"
+      ? getDisplayNameOfRole(myRole)
+      : (myName || `Player${myRole}`);
+    const oppDisplayName = oppRole && typeof getDisplayNameOfRole === "function"
+      ? getDisplayNameOfRole(oppRole)
+      : `Player${oppRole || 2}`;
+    const matchId = activeRankedPair
+      ? `${activeRankedPair.a}-${activeRankedPair.b}-${typeof matchStartedAt !== "undefined" ? matchStartedAt : Date.now()}`
+      : `${myRole}-${Date.now()}`;
+
+    const rankedPayload = {
+      type: "ranked_result",
+      roomId: "__ranked_room__",
+      matchId,
+      winnerRole: Number(info.winnerRole),
+      loserRole: oppRole || (Number(info.winnerRole) === 1 ? 2 : 1),
+      winnerName: iWon ? myDisplayName : oppDisplayName,
+      loserName: iWon ? oppDisplayName : myDisplayName
+    };
+    if (typeof safeWsSend === "function") {
+      safeWsSend(rankedPayload);
+    } else {
+      try {
+        ws.send(JSON.stringify(rankedPayload));
+      } catch (_) {}
+    }
+  }
+
   const actualDelta = nextRating - prevRating;
   return { iWon, delta: actualDelta, rating: nextRating, peak: myPeakRating };
 }
@@ -423,7 +489,7 @@ function buildFallbackRankingData() {
   };
 }
 
-async function fetchAndRenderRanking(limit = 20) {
+async function fetchAndRenderRanking(limit = 20, syncLocalFromServer = true) {
   const contentEl = document.getElementById("ranking-content");
   if (!contentEl) return;
   contentEl.innerHTML = `<div class="ranking-empty">ランキングを読み込み中...</div>`;
@@ -442,6 +508,8 @@ async function fetchAndRenderRanking(limit = 20) {
 
   if (!data || !data.ok) {
     data = buildFallbackRankingData();
+  } else if (syncLocalFromServer && data.me && typeof loggedInUsername !== "undefined" && loggedInUsername) {
+    syncRatingFromServerProfile(data.me);
   }
 
   const me = data.me;
@@ -509,7 +577,7 @@ function bindRankingUiEvents() {
 
   const openModal = () => {
     modal.classList.remove("hidden");
-    fetchAndRenderRanking(20);
+    fetchAndRenderRanking(20, true);
   };
 
   const closeModal = () => {
@@ -518,7 +586,7 @@ function bindRankingUiEvents() {
 
   if (openBtn) openBtn.addEventListener("click", openModal);
   if (closeBtn) closeBtn.addEventListener("click", closeModal);
-  if (refreshBtn) refreshBtn.addEventListener("click", () => fetchAndRenderRanking(20));
+  if (refreshBtn) refreshBtn.addEventListener("click", () => fetchAndRenderRanking(20, true));
 
   modal.addEventListener("click", (e) => {
     if (e.target === modal) closeModal();

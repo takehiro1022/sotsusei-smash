@@ -233,6 +233,12 @@ function isRankedRoom() {
   return !isPracticeMode && typeof RANKED_ROOM_ID !== "undefined" && currentPassphrase === RANKED_ROOM_ID;
 }
 
+function getServerRoomId() {
+  if (isPracticeMode) return "practice";
+  if (isRankedRoom()) return "__ranked_room__";
+  return currentPassphrase || "lobby";
+}
+
 function getRoomCapacity() {
   if (isPracticeMode) return 2;
   if (isRankedRoom()) return typeof MAX_RANKED_ROOM_PLAYERS !== "undefined" ? MAX_RANKED_ROOM_PLAYERS : 20;
@@ -414,6 +420,9 @@ function applyLoggedInAccount(username) {
     if (myRole >= 1 && myRole <= maxP && players[myRole]) {
       players[myRole].name = myName;
     }
+    if (typeof fetchAndRenderRanking === "function") {
+      fetchAndRenderRanking(20, true);
+    }
     if (typeof syncMyRankedProfile === "function") syncMyRankedProfile();
     else if (typeof sendProfileSync === "function") sendProfileSync();
     if (typeof updateRankedQueueUI === "function") updateRankedQueueUI();
@@ -525,10 +534,18 @@ function safeWsSend(payload) {
 
 function sendHelloPacket() {
   if (isPracticeMode || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const serverRoom = getServerRoomId();
+  safeWsSend({
+    type: "join",
+    roomId: serverRoom,
+    room: currentPassphrase || "lobby",
+    role: myRole,
+    name: sanitizePlayerName(myName, myRole || 1)
+  });
   safeWsSend({
     type: "hello",
     role: myRole,
-    room: currentPassphrase || "lobby",
+    room: serverRoom,
     name: sanitizePlayerName(myName, myRole || 1),
     color: sanitizeColorHex(myColor, myRole || 1),
     rating: typeof myRating !== "undefined" ? myRating : 1500,
@@ -954,6 +971,50 @@ function handleServerSocketMessage(data) {
       break;
     }
 
+    case "ranked_updated": {
+      const curName = (typeof loggedInUsername !== "undefined" && loggedInUsername)
+        ? loggedInUsername
+        : sanitizePlayerName(myName, myRole || 1);
+      const isWinnerMe = (curName && data.winnerName === curName) || (myRole > 0 && Number(data.winnerRole) === myRole);
+      const isLoserMe = !isWinnerMe && ((curName && data.loserName === curName) || (myRole > 0 && Number(data.loserRole) === myRole));
+
+      if (typeof myRating !== "undefined") {
+        if (isWinnerMe && typeof data.winnerRating === "number") {
+          myRating = data.winnerRating;
+          if (typeof myPeakRating !== "undefined") myPeakRating = Math.max(myPeakRating, myRating);
+          if (typeof myStats !== "undefined" && typeof data.winnerWins === "number") {
+            myStats.wins = data.winnerWins;
+          }
+          if (typeof saveRatingAndTitles === "function") saveRatingAndTitles();
+        } else if (isLoserMe && typeof data.loserRating === "number") {
+          myRating = data.loserRating;
+          if (typeof myStats !== "undefined" && typeof data.loserLosses === "number") {
+            myStats.losses = data.loserLosses;
+          }
+          if (typeof saveRatingAndTitles === "function") saveRatingAndTitles();
+        }
+      }
+
+      if (winnerInfo && winnerInfo.rankedResult) {
+        if (isWinnerMe && typeof data.winnerDelta === "number") {
+          winnerInfo.rankedResult.delta = data.winnerDelta;
+          winnerInfo.rankedResult.rating = myRating;
+        } else if (isLoserMe && typeof data.loserDelta === "number") {
+          winnerInfo.rankedResult.delta = data.loserDelta;
+          winnerInfo.rankedResult.rating = myRating;
+        }
+        updateLoopUI();
+      }
+
+      if (typeof fetchAndRenderRanking === "function") {
+        fetchAndRenderRanking(20, false);
+      }
+      if (typeof updateRankedQueueUI === "function") {
+        updateRankedQueueUI();
+      }
+      break;
+    }
+
     case "ranked_queue": {
       if (typeof rankedQueueEntries !== "undefined" && rankedQueueEntries && data.entry && data.entry.role) {
         const r = Number(data.entry.role);
@@ -1031,7 +1092,7 @@ if (typeof connectToPassphrase !== "function") {
     }
 
     try {
-      const wsUrl = buildSmashWsUrl(cleanPhrase || "lobby");
+      const wsUrl = buildSmashWsUrl(getServerRoomId());
       if (ws && ws.readyState <= WebSocket.OPEN) {
         try { ws.close(); } catch (_) {}
       }
