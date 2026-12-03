@@ -9,14 +9,18 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import jakarta.servlet.http.HttpSession;
+import jakarta.websocket.HandshakeResponse;
 import jakarta.websocket.OnClose;
 import jakarta.websocket.OnError;
 import jakarta.websocket.OnMessage;
 import jakarta.websocket.OnOpen;
 import jakarta.websocket.Session;
+import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.ServerEndpoint;
+import jakarta.websocket.server.ServerEndpointConfig;
 
-@ServerEndpoint("/smash-ws")
+@ServerEndpoint(value = "/smash-ws", configurator = SmashSocket.AuthConfigurator.class)
 public class SmashSocket {
     private static final int MAX_BATTLE_PLAYERS = 4;
     private static final int MAX_RANKED_ROOM_PLAYERS = 20;
@@ -39,6 +43,31 @@ public class SmashSocket {
             Class.forName("org.postgresql.Driver");
         } catch (ClassNotFoundException e) {
             e.printStackTrace();
+        }
+    }
+
+    public static class AuthConfigurator extends ServerEndpointConfig.Configurator {
+        @Override
+        public void modifyHandshake(ServerEndpointConfig sec, HandshakeRequest request, HandshakeResponse response) {
+            if (sec == null || request == null) return;
+            Object httpSessionObj = request.getHttpSession();
+            if (httpSessionObj instanceof HttpSession httpSession) {
+                String user = extractLoggedInUser(httpSession);
+                if (user != null && !user.isBlank()) {
+                    sec.getUserProperties().put("authUser", user.trim());
+                }
+            }
+        }
+
+        private String extractLoggedInUser(HttpSession session) {
+            String[] keys = { "authUser", "username", "loginUser", "user" };
+            for (String key : keys) {
+                Object val = session.getAttribute(key);
+                if (val instanceof String str && !str.isBlank()) {
+                    return str.trim();
+                }
+            }
+            return null;
         }
     }
 
@@ -146,7 +175,7 @@ public class SmashSocket {
         }
 
         if (RANKED_ROOM_ID.equals(room.id) && message.contains("\"type\":\"gameover\"")) {
-            saveRankedMatchAsync(room.id, message);
+            saveRankedMatchAsync(room.id, message, sender);
         }
 
         for (Session session : room.players.keySet()) {
@@ -156,16 +185,26 @@ public class SmashSocket {
         }
     }
 
-    private void saveRankedMatchAsync(String roomId, String message) {
-        Thread.ofVirtual().start(() -> saveRankedMatch(roomId, message));
+    private String resolveSessionUser(Session session) {
+        if (session == null || session.getUserProperties() == null) return null;
+        Object u = session.getUserProperties().get("authUser");
+        return (u instanceof String s && !s.isBlank()) ? s.trim() : null;
     }
 
-    private void saveRankedMatch(String roomId, String message) {
+    private void saveRankedMatchAsync(String roomId, String message, Session sender) {
+        String sessionUser = resolveSessionUser(sender);
+        Thread.ofVirtual().start(() -> saveRankedMatch(roomId, message, sessionUser));
+    }
+
+    private void saveRankedMatch(String roomId, String message, String sessionUser) {
         Integer winnerRole = extractIntField(message, "winnerRole");
         Integer delta = extractIntField(message, "delta");
         Integer ratingAfter = extractIntField(message, "rating");
         String winnerName = extractStringField(message, "winnerName");
-        if (winnerName == null || winnerName.isBlank()) {
+
+        if (sessionUser != null && !sessionUser.isBlank()) {
+            winnerName = sessionUser.trim();
+        } else if (winnerName == null || winnerName.isBlank()) {
             winnerName = winnerRole != null ? ("Player" + winnerRole) : "Unknown";
         }
         String playerKey = roomId + ":" + winnerName;

@@ -128,7 +128,7 @@ body {
   pointer-events: none;
 }
 
-select, input[type="text"] {
+select, input[type="text"], input[type="password"] {
   background: rgba(11, 17, 32, 0.9);
   color: var(--text-main);
   border: 1px solid rgba(148, 163, 184, 0.4);
@@ -137,10 +137,10 @@ select, input[type="text"] {
   font-size: 13px;
   transition: border-color 0.18s, box-shadow 0.18s;
 }
-select:hover, input[type="text"]:hover {
+select:hover, input[type="text"]:hover, input[type="password"]:hover {
   border-color: rgba(125, 211, 252, 0.65);
 }
-select:focus, input[type="text"]:focus {
+select:focus, input[type="text"]:focus, input[type="password"]:focus {
   outline: none;
   border-color: var(--accent-cyan);
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
@@ -151,6 +151,66 @@ select:focus, input[type="text"]:focus {
 #stage-select, #practice-stage-select { min-width: 190px; }
 #char-select-dropdown, #practice-bot-char-select { min-width: 175px; }
 #practice-bot-level-select { min-width: 135px; }
+
+#auth-status-badge {
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 999px;
+  padding: 4px 11px;
+  color: #7dd3fc;
+  font-weight: bold;
+}
+
+#auth-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 10, 22, 0.88);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2000;
+  padding: 16px;
+}
+#auth-modal.hidden {
+  display: none;
+}
+
+.auth-modal-card {
+  background: linear-gradient(155deg, rgba(30, 41, 59, 0.96), rgba(15, 23, 42, 0.98));
+  border: 2px solid rgba(56, 189, 248, 0.65);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), 0 0 28px rgba(56, 189, 248, 0.25);
+  border-radius: 16px;
+  padding: 24px 26px;
+  width: 100%;
+  max-width: 340px;
+}
+.auth-modal-card h3 {
+  margin: 0 0 12px;
+  font-size: 19px;
+  color: var(--text-main);
+  text-align: center;
+}
+.auth-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.auth-tabs .btn {
+  flex: 1;
+}
+.auth-form-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#auth-error-msg {
+  color: #f87171;
+  font-size: 12px;
+  min-height: 18px;
+  margin: 10px 0 0;
+  text-align: center;
+}
 
 #rating-badge {
   background: linear-gradient(135deg, rgba(251, 191, 36, 0.18), rgba(245, 158, 11, 0.08));

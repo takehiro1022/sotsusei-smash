@@ -16,6 +16,29 @@
   </div>
 </div>
 
+<div class="panel-row" id="auth-panel-row">
+  <span id="auth-status-badge">未ログイン（ゲスト）</span>
+  <button id="open-auth-btn" class="btn secondary" type="button">🔐 ログイン / 登録</button>
+  <button id="auth-logout-btn" class="btn warn hidden" type="button">ログアウト</button>
+</div>
+
+<div id="auth-modal" class="hidden">
+  <div class="auth-modal-card">
+    <h3 id="auth-modal-title">ログイン</h3>
+    <div class="auth-tabs">
+      <button id="auth-tab-login" class="btn" type="button">ログイン</button>
+      <button id="auth-tab-register" class="btn secondary" type="button">新規登録</button>
+    </div>
+    <div class="auth-form-fields">
+      <input id="auth-username-input" type="text" maxlength="32" placeholder="ユーザー名（1〜32文字）">
+      <input id="auth-password-input" type="password" placeholder="パスワード（4文字以上）">
+      <button id="auth-submit-btn" class="btn success" type="button">ログイン</button>
+      <button id="auth-close-btn" class="btn secondary" type="button">閉じる</button>
+    </div>
+    <p id="auth-error-msg"></p>
+  </div>
+</div>
+
 <div class="panel-row" id="room-profile-row">
   <input id="inline-name-input" type="text" maxlength="14" placeholder="プレイヤー名">
   <button id="save-inline-name-btn" class="btn secondary" type="button">変更</button>

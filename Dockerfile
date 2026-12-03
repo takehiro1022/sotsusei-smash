@@ -10,4 +10,4 @@ RUN rm -rf /usr/local/tomcat/webapps/*
 RUN jar -cvf /usr/local/tomcat/webapps/sotsusei.war -C dist .
 ENV CATALINA_OPTS="-Xms128m -Xmx256m"
 EXPOSE 8080
-CMD sh -c "sed -i 's/port=\"8005\"/port=\"-1\"/g' /usr/local/tomcat/conf/server.xml && sed -i \"s/port=\\\"8080\\\"/port=\\\"\${PORT:-8080}\\\"/g\" /usr/local/tomcat/conf/server.xml && exec catalina.sh run"
+CMD sh -c "sed -i \"s/port=\\\"8080\\\"/port=\\\"\${PORT:-8080}\\\"/\" /usr/local/tomcat/conf/server.xml && exec catalina.sh run"

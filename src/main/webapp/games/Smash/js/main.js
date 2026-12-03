@@ -93,6 +93,7 @@ let isRoomFullBlocked = false;
 let currentPassphrase = "";
 let myName = loadSavedNickname();
 let myColor = loadSavedColor();
+let loggedInUsername = "";
 let isPracticeMode = false;
 let isPracticeStopped = false;
 let isPracticeReady = false;
@@ -380,6 +381,139 @@ function buildSmashWsUrl(roomName) {
   const contextRoot = parts.length > 0 ? `/${parts[0]}` : "";
 
   return `${protocol}//${location.host}${contextRoot}/smash-ws?room=${encodedRoom}`;
+}
+
+function getAuthApiUrl() {
+  const parts = (location.pathname || "/").split("/").filter(Boolean);
+  const contextRoot = parts.length > 0 ? `/${parts[0]}` : "";
+  return `${contextRoot}/api/auth`;
+}
+
+function applyLoggedInAccount(username) {
+  loggedInUsername = (username || "").trim().slice(0, 32);
+  const badgeEl = document.getElementById("auth-status-badge");
+  const logoutBtn = document.getElementById("auth-logout-btn");
+  const openBtn = document.getElementById("open-auth-btn");
+
+  if (loggedInUsername) {
+    myName = sanitizePlayerName(loggedInUsername, myRole || 1);
+    saveNicknameToStorage(myName);
+
+    if (inlineNameInputEl) {
+      inlineNameInputEl.value = myName;
+      inlineNameInputEl.readOnly = true;
+    }
+    if (saveInlineNameBtnEl) saveInlineNameBtnEl.disabled = true;
+    if (gateNameInputEl) gateNameInputEl.value = myName;
+
+    if (badgeEl) badgeEl.textContent = `ログイン中: ${loggedInUsername}`;
+    if (logoutBtn) logoutBtn.classList.remove("hidden");
+    if (openBtn) openBtn.textContent = "アカウント切替";
+
+    const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+    if (myRole >= 1 && myRole <= maxP && players[myRole]) {
+      players[myRole].name = myName;
+    }
+    if (typeof syncMyRankedProfile === "function") syncMyRankedProfile();
+    else if (typeof sendProfileSync === "function") sendProfileSync();
+    if (typeof updateRankedQueueUI === "function") updateRankedQueueUI();
+  } else {
+    if (inlineNameInputEl) inlineNameInputEl.readOnly = false;
+    if (saveInlineNameBtnEl) saveInlineNameBtnEl.disabled = false;
+    if (badgeEl) badgeEl.textContent = "未ログイン（ゲスト）";
+    if (logoutBtn) logoutBtn.classList.add("hidden");
+    if (openBtn) openBtn.textContent = "🔐 ログイン / 登録";
+  }
+}
+
+function bindAuthUiEvents() {
+  let mode = "login";
+  const modal = document.getElementById("auth-modal");
+  const titleEl = document.getElementById("auth-modal-title");
+  const tabLogin = document.getElementById("auth-tab-login");
+  const tabRegister = document.getElementById("auth-tab-register");
+  const userInput = document.getElementById("auth-username-input");
+  const passInput = document.getElementById("auth-password-input");
+  const submitBtn = document.getElementById("auth-submit-btn");
+  const closeBtn = document.getElementById("auth-close-btn");
+  const errorEl = document.getElementById("auth-error-msg");
+  const openBtn = document.getElementById("open-auth-btn");
+  const logoutBtn = document.getElementById("auth-logout-btn");
+
+  function setAuthMode(nextMode) {
+    mode = nextMode;
+    if (errorEl) errorEl.textContent = "";
+    if (titleEl) titleEl.textContent = mode === "register" ? "新規登録" : "ログイン";
+    if (submitBtn) submitBtn.textContent = mode === "register" ? "登録してログイン" : "ログイン";
+  }
+
+  if (openBtn && modal) {
+    openBtn.addEventListener("click", () => {
+      setAuthMode("login");
+      modal.classList.remove("hidden");
+      if (userInput) userInput.focus();
+    });
+  }
+
+  if (closeBtn && modal) {
+    closeBtn.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      if (errorEl) errorEl.textContent = "";
+    });
+  }
+
+  if (tabLogin) tabLogin.addEventListener("click", () => setAuthMode("login"));
+  if (tabRegister) tabRegister.addEventListener("click", () => setAuthMode("register"));
+
+  if (submitBtn) {
+    submitBtn.addEventListener("click", async () => {
+      if (errorEl) errorEl.textContent = "";
+      const username = userInput ? userInput.value.trim() : "";
+      const password = passInput ? passInput.value : "";
+
+      try {
+        const res = await fetch(getAuthApiUrl(), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: mode, username, password })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          if (errorEl) errorEl.textContent = data.message || "認証に失敗しました。";
+          return;
+        }
+        applyLoggedInAccount(data.username);
+        if (passInput) passInput.value = "";
+        if (modal) modal.classList.add("hidden");
+      } catch (_) {
+        if (errorEl) errorEl.textContent = "通信エラーが発生しました。";
+      }
+    });
+  }
+
+  if (logoutBtn) {
+    logoutBtn.addEventListener("click", async () => {
+      try {
+        await fetch(getAuthApiUrl(), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "logout" })
+        });
+      } catch (_) {}
+      applyLoggedInAccount("");
+    });
+  }
+
+  fetch(getAuthApiUrl())
+    .then(r => r.json())
+    .then(data => {
+      if (data && data.loggedIn && data.username) {
+        applyLoggedInAccount(data.username);
+      } else {
+        applyLoggedInAccount("");
+      }
+    })
+    .catch(() => applyLoggedInAccount(""));
 }
 
 function safeWsSend(payload) {
@@ -2926,7 +3060,9 @@ function populateBotLevelSelect() {
 
 function enterArenaFromGate() {
   const typedName = (gateNameInputEl ? gateNameInputEl.value : "").trim().slice(0, 14);
-  myName = typedName || myName || "Player";
+  myName = loggedInUsername
+    ? sanitizePlayerName(loggedInUsername, myRole || 1)
+    : (typedName || myName || "Player");
   saveNicknameToStorage(myName);
 
   if (inlineNameInputEl) inlineNameInputEl.value = myName;
@@ -2949,6 +3085,13 @@ function enterArenaFromGate() {
 }
 
 function applyInlineNicknameChange() {
+  if (loggedInUsername) {
+    myName = sanitizePlayerName(loggedInUsername, myRole || 1);
+    saveNicknameToStorage(myName);
+    if (inlineNameInputEl) inlineNameInputEl.value = myName;
+    if (gateNameInputEl) gateNameInputEl.value = myName;
+    return;
+  }
   const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
   const nextName = (inlineNameInputEl ? inlineNameInputEl.value : "").trim().slice(0, 14);
   myName = nextName || "Player";
@@ -3177,6 +3320,7 @@ function init() {
   updatePassphraseUI();
   updateLoopUI();
   bindUiEvents();
+  bindAuthUiEvents();
   requestAnimationFrame(loop);
 }
 
