@@ -109,6 +109,7 @@ let activeRoles = [];
 let seenPeerRoles = new Set();
 let ghostFilterActive = false;
 let entryBlockedByHost = false;
+let fixedHostThisPc = false;
 
 let countdownTimer = null;
 let resultTimer = null;
@@ -134,6 +135,33 @@ let trapEffects = [];
 let ultEffects = [];
 let hitSparks = [];
 const hudGaugeTrail = {};
+
+function getMaxBattlePlayersCount() {
+  return typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+}
+
+function isCombatSlotRole(role) {
+  const r = Number(role);
+  const maxP = getMaxBattlePlayersCount();
+  return Number.isInteger(r) && r >= 1 && r <= maxP;
+}
+
+function isSpectatorRole(role) {
+  if (!role) return true;
+  if (typeof role === "string" && role.toLowerCase().startsWith("spec")) return true;
+  const r = Number(role);
+  if (!Number.isInteger(r) || r <= 0) return true;
+  if (spectatorRoles.has(r)) return true;
+  if (isRankedRoom()) {
+    if (typeof activeRankedPair === "undefined" || !activeRankedPair || !activeRankedPair.a || !activeRankedPair.b) {
+      return true;
+    }
+    return r !== Number(activeRankedPair.a) && r !== Number(activeRankedPair.b);
+  }
+  const p = (typeof players !== "undefined" && players && players[r]) ? players[r] : null;
+  if (p && p.spectator) return true;
+  return false;
+}
 
 function loadSavedNickname() {
   try {
@@ -243,7 +271,7 @@ function getRoomCapacity() {
   if (isPracticeMode) return 2;
   if (isRankedRoom()) return typeof MAX_RANKED_ROOM_PLAYERS !== "undefined" ? MAX_RANKED_ROOM_PLAYERS : 20;
   if (isPublicLobbyRoom()) return 30;
-  return typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  return getMaxBattlePlayersCount();
 }
 
 function isUltimatesDisabled() {
@@ -303,10 +331,10 @@ if (typeof sendHitFromActorToTarget !== "function") {
     upAngleMult = 0.65,
     meta = {}
   ) {
-    const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
-    if (targetRole < 1 || targetRole > maxP) return;
+    const maxP = getMaxBattlePlayersCount();
+    if (targetRole < 1 || targetRole > maxP || isRoleSpectating(targetRole)) return;
     const target = players[targetRole];
-    if (!target || !target.active || (target.stocks || 0) <= 0) return;
+    if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) return;
     if ((target.invincibleTimer || 0) > 0) return;
 
     const attacker = (attackerRole >= 1 && attackerRole <= maxP) ? players[attackerRole] : null;
@@ -416,7 +444,7 @@ function applyLoggedInAccount(username) {
     if (logoutBtn) logoutBtn.classList.remove("hidden");
     if (openBtn) openBtn.textContent = "アカウント切替";
 
-    const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+    const maxP = getMaxBattlePlayersCount();
     if (myRole >= 1 && myRole <= maxP && players[myRole]) {
       players[myRole].name = myName;
     }
@@ -602,7 +630,7 @@ window.sendCloneSync = function sendCloneSync(cl) {
 };
 
 window.sendMyState = function sendMyState(p, force = false) {
-  if (isPracticeMode || !p || myRole <= 0 || isSpectator) return;
+  if (isPracticeMode || !p || myRole <= 0 || isSpectator || isRoleSpectating(myRole)) return;
   const now = performance.now();
   if (!force && now - lastStateSentAt < 33) return;
   lastStateSentAt = now;
@@ -652,61 +680,69 @@ window.sendMyState = function sendMyState(p, force = false) {
 };
 
 function applyRemotePlayerState(roleNum, st) {
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   if (!Number.isInteger(roleNum) || roleNum < 1 || roleNum > maxP || roleNum === myRole || !st) return;
+  if (st.spectator || isRoleSpectating(roleNum)) return;
   const target = players[roleNum];
   if (!target) return;
 
-  if (typeof st.x === "number") target.x = st.x;
-  if (typeof st.y === "number") target.y = st.y;
-  if (typeof st.vx === "number") target.vx = st.vx;
-  if (typeof st.vy === "number") target.vy = st.vy;
-  if (typeof st.facing === "number") target.facing = st.facing;
-  if (typeof st.jumps === "number") target.jumps = st.jumps;
+  if (typeof st.x === "number" && Number.isFinite(st.x)) target.x = st.x;
+  if (typeof st.y === "number" && Number.isFinite(st.y)) target.y = st.y;
+  if (typeof st.vx === "number" && Number.isFinite(st.vx)) target.vx = st.vx;
+  if (typeof st.vy === "number" && Number.isFinite(st.vy)) target.vy = st.vy;
+  if (typeof st.facing === "number") target.facing = st.facing >= 0 ? 1 : -1;
+  if (typeof st.jumps === "number" && Number.isFinite(st.jumps)) target.jumps = st.jumps;
   if (typeof st.onGround === "boolean") target.onGround = st.onGround;
-  if (typeof st.percent === "number") target.percent = st.percent;
-  if (typeof st.stocks === "number") target.stocks = st.stocks;
+  if (typeof st.percent === "number" && Number.isFinite(st.percent)) target.percent = st.percent;
+  if (typeof st.stocks === "number" && Number.isFinite(st.stocks)) target.stocks = Math.max(0, st.stocks);
   if (typeof st.active === "boolean") target.active = st.active;
-  if (typeof st.spectator === "boolean") target.spectator = st.spectator;
+  target.spectator = false;
   if (typeof st.charKey === "string") target.charKey = st.charKey;
-  if (typeof st.atkTimer === "number") target.atkTimer = st.atkTimer;
+  if (typeof st.atkTimer === "number" && Number.isFinite(st.atkTimer)) target.atkTimer = st.atkTimer;
   if (typeof st.atkType === "string" || st.atkType === null) target.atkType = st.atkType;
   if (typeof st.atkDir === "string") target.atkDir = st.atkDir;
   if (typeof st.hasHit === "boolean") target.hasHit = st.hasHit;
   if (typeof st.smashCharging === "boolean") target.smashCharging = st.smashCharging;
-  if (typeof st.smashChargeRatio === "number") target.smashChargeRatio = st.smashChargeRatio;
-  if (typeof st.enhanceLevel === "number") target.enhanceLevel = st.enhanceLevel;
-  if (typeof st.hammerCharge === "number") target.hammerCharge = st.hammerCharge;
+  if (typeof st.smashChargeRatio === "number" && Number.isFinite(st.smashChargeRatio)) target.smashChargeRatio = st.smashChargeRatio;
+  if (typeof st.enhanceLevel === "number" && Number.isFinite(st.enhanceLevel)) target.enhanceLevel = st.enhanceLevel;
+  if (typeof st.hammerCharge === "number" && Number.isFinite(st.hammerCharge)) target.hammerCharge = st.hammerCharge;
   if (typeof st.critReady === "boolean") target.critReady = st.critReady;
   if (typeof st.critActive === "boolean") target.critActive = st.critActive;
-  if (typeof st.mp === "number") target.mp = st.mp;
+  if (typeof st.mp === "number" && Number.isFinite(st.mp)) target.mp = st.mp;
   if (typeof st.magicMode === "string") target.magicMode = st.magicMode;
   if (typeof st.trapMode === "string") target.trapMode = st.trapMode;
   if (typeof st.frozen === "boolean") target.frozen = st.frozen;
-  if (typeof st.stun === "number") target.stun = st.stun;
+  if (typeof st.stun === "number" && Number.isFinite(st.stun)) target.stun = st.stun;
   if (typeof st.shielding === "boolean") target.shielding = st.shielding;
-  if (typeof st.shieldHp === "number") target.shieldHp = st.shieldHp;
+  if (typeof st.shieldHp === "number" && Number.isFinite(st.shieldHp)) target.shieldHp = st.shieldHp;
   if (typeof st.burnedOut === "boolean") target.burnedOut = st.burnedOut;
-  if (typeof st.ultGauge === "number") target.ultGauge = st.ultGauge;
-  if (typeof st.invincibleTimer === "number") target.invincibleTimer = st.invincibleTimer;
+  if (typeof st.ultGauge === "number" && Number.isFinite(st.ultGauge)) target.ultGauge = st.ultGauge;
+  if (typeof st.invincibleTimer === "number" && Number.isFinite(st.invincibleTimer)) target.invincibleTimer = st.invincibleTimer;
   if (typeof st.name === "string") target.name = sanitizePlayerName(st.name, roleNum);
   if (typeof st.color === "string") target.color = sanitizeColorHex(st.color, roleNum);
-  if (typeof st.rating === "number") target.rating = st.rating;
+  if (typeof st.rating === "number" && Number.isFinite(st.rating)) target.rating = st.rating;
   if (typeof st.title === "string") target.title = st.title;
 }
 
 function handleServerSocketMessage(data) {
   if (!data || typeof data !== "object") return;
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
 
   switch (data.type) {
     case "role": {
       myRole = Number(data.role) || 0;
       isRoomFullBlocked = false;
+      if (myRole > maxP) {
+        spectatorRoles.add(myRole);
+        isSpectator = true;
+      } else if (myRole > 0 && isRankedRoom() && (typeof activeRankedPair === "undefined" || !activeRankedPair)) {
+        isSpectator = true;
+      }
       if (myRole >= 1 && myRole <= maxP && players[myRole]) {
         players[myRole].name = sanitizePlayerName(myName, myRole);
         players[myRole].color = sanitizeColorHex(myColor, myRole);
         players[myRole].charKey = selectedChar;
+        players[myRole].spectator = isSpectator;
         if (typeof myRating !== "undefined") players[myRole].rating = myRating;
         if (typeof equippedTitle !== "undefined") players[myRole].title = equippedTitle;
       }
@@ -725,6 +761,7 @@ function handleServerSocketMessage(data) {
         : [];
       for (const r of incomingRoles) {
         if (r !== myRole) seenPeerRoles.add(r);
+        if (r > maxP) spectatorRoles.add(r);
       }
       activeRoles = incomingRoles.sort((a, b) => a - b);
       syncReadyRolesToActive();
@@ -741,6 +778,7 @@ function handleServerSocketMessage(data) {
     case "leave": {
       const leftRole = Number(data.role);
       if (leftRole > 0) {
+        const wasSpec = isRoleSpectating(leftRole) || leftRole > maxP;
         seenPeerRoles.delete(leftRole);
         readyRoles.delete(leftRole);
         spectatorRoles.delete(leftRole);
@@ -750,8 +788,9 @@ function handleServerSocketMessage(data) {
         }
         if (leftRole >= 1 && leftRole <= maxP && players[leftRole]) {
           players[leftRole].active = false;
+          players[leftRole].spectator = false;
         }
-        if (phase === "playing") {
+        if (!wasSpec && phase === "playing" && (matchStartedAt <= 0 || performance.now() - matchStartedAt >= 1500)) {
           if (isRankedRoom() && typeof activeRankedPair !== "undefined" && activeRankedPair && !gameOverSent) {
             const pairRoles = [Number(activeRankedPair.a), Number(activeRankedPair.b)].filter(Boolean);
             if (pairRoles.includes(myRole) && pairRoles.includes(leftRole)) {
@@ -836,7 +875,7 @@ function handleServerSocketMessage(data) {
 
     case "ready_state": {
       const r = Number(data.role);
-      if (r > 0) {
+      if (r > 0 && !isRoleSpectating(r)) {
         if (data.ready) readyRoles.add(r);
         else readyRoles.delete(r);
         checkAllReadyAndStartCountdown();
@@ -852,11 +891,11 @@ function handleServerSocketMessage(data) {
         setMode(data.mode, false);
       }
       if (Array.isArray(data.readyRoles)) {
-        readyRoles = new Set(data.readyRoles.map(Number).filter(Boolean));
+        readyRoles = new Set(data.readyRoles.map(Number).filter(r => r > 0 && !isRoleSpectating(r)));
       }
       if (Array.isArray(data.spectatorRoles)) {
         spectatorRoles = new Set(data.spectatorRoles.map(Number).filter(Boolean));
-        isSpectator = spectatorRoles.has(myRole);
+        isSpectator = isRoleSpectating(myRole);
       }
       if (typeof data.phase === "string" && data.phase !== phase) {
         if (data.phase === "countdown" && phase !== "playing") {
@@ -881,7 +920,7 @@ function handleServerSocketMessage(data) {
 
     case "clone_sync": {
       const r = Number(data.role);
-      if (r > 0 && data.clone) {
+      if (r > 0 && !isRoleSpectating(r) && data.clone) {
         clones[r] = data.clone;
       }
       break;
@@ -889,9 +928,9 @@ function handleServerSocketMessage(data) {
 
     case "hit": {
       const targetRole = Number(data.targetRole);
-      if (targetRole === myRole && !isSpectator) {
+      if (targetRole === myRole && !isSpectator && !isRoleSpectating(myRole)) {
         const me = players[myRole];
-        if (me && me.active && (me.stocks || 0) > 0 && (me.invincibleTimer || 0) <= 0) {
+        if (me && me.active && !me.spectator && (me.stocks || 0) > 0 && (me.invincibleTimer || 0) <= 0) {
           if (me.shielding && !(data.meta && data.meta.pierceGuard)) {
             me.shieldHp = Math.max(0, (me.shieldHp || 100) - (data.dmg || 8) * 1.6);
             if (me.shieldHp <= 0 && typeof triggerBurnout === "function") triggerBurnout(me);
@@ -931,22 +970,22 @@ function handleServerSocketMessage(data) {
     }
 
     case "projectile": {
-      if (data.proj) projectiles.push(data.proj);
+      if (data.proj && !isRoleSpectating(data.proj.ownerRole)) projectiles.push(data.proj);
       break;
     }
 
     case "beam": {
-      if (data.beam) beams.push(data.beam);
+      if (data.beam && !isRoleSpectating(data.beam.ownerRole)) beams.push(data.beam);
       break;
     }
 
     case "ring": {
-      if (data.ring) ringEffects.push(data.ring);
+      if (data.ring && !isRoleSpectating(data.ring.ownerRole)) ringEffects.push(data.ring);
       break;
     }
 
     case "trap_place": {
-      if (data.trap) traps.push(data.trap);
+      if (data.trap && !isRoleSpectating(data.trap.ownerRole)) traps.push(data.trap);
       break;
     }
 
@@ -954,12 +993,12 @@ function handleServerSocketMessage(data) {
       if (data.trapId) {
         traps = traps.filter(t => t.id !== data.trapId);
       }
-      if (data.effectObj) trapEffects.push(data.effectObj);
+      if (data.effectObj && !isRoleSpectating(data.effectObj.ownerRole)) trapEffects.push(data.effectObj);
       break;
     }
 
     case "ult_fx": {
-      if (data.fx) ultEffects.push(data.fx);
+      if (data.fx && !isRoleSpectating(data.fx.ownerRole)) ultEffects.push(data.fx);
       break;
     }
 
@@ -1083,6 +1122,7 @@ if (typeof connectToPassphrase !== "function") {
     if (isRankedRoom()) {
       if (typeof isInRankedQueue !== "undefined") isInRankedQueue = false;
       if (typeof activeRankedPair !== "undefined") activeRankedPair = null;
+      isSpectator = true;
     }
 
     restoreChatHistoryForCurrentRoom();
@@ -1209,7 +1249,7 @@ function resetSinglePlayer(p, role) {
 }
 
 function resetPlayersForNewMatch() {
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   for (let r = 1; r <= maxP; r++) {
     resetSinglePlayer(players[r], r);
   }
@@ -1230,6 +1270,7 @@ function positionPlayersAtSpawn() {
     ? st.spawns
     : fallbackSpawns;
   const participants = getParticipantRoles();
+  const maxStock = typeof MAX_STOCK !== "undefined" ? MAX_STOCK : 3;
   participants.forEach((r, idx) => {
     const p = players[r];
     if (!p) return;
@@ -1246,7 +1287,7 @@ function positionPlayersAtSpawn() {
     p.jumps = getMaxJumpsForPlayer(p);
     p.onGround = false;
     p.percent = 0;
-    p.stocks = typeof MAX_STOCK !== "undefined" ? MAX_STOCK : 3;
+    p.stocks = maxStock;
     p.ultGauge = 0;
     p.active = true;
     p.spectator = false;
@@ -1257,26 +1298,23 @@ function getParticipantRoles() {
   if (isPracticeMode) return [1, 2];
   if (isRankedRoom()) {
     if (typeof activeRankedPair !== "undefined" && activeRankedPair && activeRankedPair.a && activeRankedPair.b) {
-      return [activeRankedPair.a, activeRankedPair.b].filter(r => activeRoles.includes(r));
+      const a = Number(activeRankedPair.a);
+      const b = Number(activeRankedPair.b);
+      return [a, b].filter(r => isCombatSlotRole(r) && !spectatorRoles.has(r));
     }
     return [];
   }
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
-  return activeRoles.filter(r => r >= 1 && r <= maxP && !spectatorRoles.has(r));
+  const maxP = getMaxBattlePlayersCount();
+  return activeRoles.filter(r => isCombatSlotRole(r) && r <= maxP && !spectatorRoles.has(r));
 }
 
 function isRoleSpectating(role) {
-  if (isPracticeMode) return false;
-  if (isRankedRoom()) {
-    if (typeof activeRankedPair === "undefined" || !activeRankedPair) return true;
-    return role !== activeRankedPair.a && role !== activeRankedPair.b;
-  }
-  return spectatorRoles.has(role);
+  return isSpectatorRole(role);
 }
 
 function getRankedMatchRoles() {
   if (!isRankedRoom() || typeof activeRankedPair === "undefined" || !activeRankedPair) return [];
-  return [activeRankedPair.a, activeRankedPair.b].filter(Boolean);
+  return [Number(activeRankedPair.a), Number(activeRankedPair.b)].filter(r => isCombatSlotRole(r));
 }
 
 function isHost() {
@@ -1310,7 +1348,7 @@ function pruneGhostRoles(list) {
 function getDisplayNameOfRole(role) {
   if (isPracticeMode && role === 2) return `CPU Lv.${botLevel}`;
   if (role === myRole && !isPracticeMode) return sanitizePlayerName(myName, role);
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   if (role >= 1 && role <= maxP && players[role] && players[role].name) {
     return sanitizePlayerName(players[role].name, role);
   }
@@ -1323,7 +1361,7 @@ function getDisplayNameOfRole(role) {
 function getRatingOfRole(role) {
   const defaultRating = typeof DEFAULT_RATING !== "undefined" ? DEFAULT_RATING : 1500;
   if (role === myRole && !isPracticeMode && typeof myRating !== "undefined") return myRating;
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   if (role >= 1 && role <= maxP && players[role] && typeof players[role].rating === "number") {
     return players[role].rating;
   }
@@ -1335,7 +1373,7 @@ function getRatingOfRole(role) {
 
 function getTitleOfRole(role) {
   if (role === myRole && !isPracticeMode && typeof equippedTitle !== "undefined") return equippedTitle;
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   if (role >= 1 && role <= maxP && players[role] && typeof TITLE_CATALOG !== "undefined" && TITLE_CATALOG[players[role].title]) {
     return players[role].title;
   }
@@ -1347,7 +1385,7 @@ function getTitleOfRole(role) {
 
 function getColorOfRole(role) {
   if (role === myRole && !isPracticeMode) return sanitizeColorHex(myColor, role);
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   if (role >= 1 && role <= maxP && players[role] && players[role].color) {
     return sanitizeColorHex(players[role].color, role);
   }
@@ -1355,11 +1393,11 @@ function getColorOfRole(role) {
 }
 
 function ensureNonConflictingColor() {
-  if (isPracticeMode || isPublicLobbyRoom() || myRole === 0) return;
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  if (isPracticeMode || isPublicLobbyRoom() || myRole === 0 || isRoleSpectating(myRole)) return;
+  const maxP = getMaxBattlePlayersCount();
   const taken = new Set();
   for (const r of activeRoles) {
-    if (r !== myRole && r >= 1 && r <= maxP && players[r] && players[r].color) {
+    if (r !== myRole && r >= 1 && r <= maxP && !isRoleSpectating(r) && players[r] && players[r].color) {
       taken.add(sanitizeColorHex(players[r].color, r));
     }
   }
@@ -1375,7 +1413,7 @@ function ensureNonConflictingColor() {
 }
 
 function syncActivePlayersFromRoles() {
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   if (isPracticeMode) {
     players[1].active = true;
     players[1].spectator = false;
@@ -1419,16 +1457,16 @@ function syncActivePlayersFromRoles() {
 }
 
 function promoteSpectatorsToParticipants() {
-  isSpectator = false;
-  spectatorRoles.clear();
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  isSpectator = isRankedRoom();
+  spectatorRoles = new Set([...spectatorRoles].filter(r => !isCombatSlotRole(r)));
+  const maxP = getMaxBattlePlayersCount();
   for (let r = 1; r <= maxP; r++) {
     if (players[r]) players[r].spectator = false;
   }
 }
 
 function syncReadyRolesToActive() {
-  readyRoles = new Set([...readyRoles].filter(r => activeRoles.includes(r) && !isRoleSpectating(r)));
+  readyRoles = new Set([...readyRoles].filter(r => activeRoles.includes(r) && isCombatSlotRole(r) && !isRoleSpectating(r)));
 }
 
 function clearTimers() {
@@ -1738,12 +1776,12 @@ function executeUltimateForEntity(actor) {
   };
   const dmg = actor.charKey === "hammer" ? 32 : 24;
   const basePower = actor.charKey === "hammer" ? 19.5 : 16.5;
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
 
   for (let r = 1; r <= maxP; r++) {
     if (r === actor.role || isSameTeam(actor.role, r) || isRoleSpectating(r)) continue;
     const target = players[r];
-    if (!target || !target.active || (target.stocks || 0) <= 0) continue;
+    if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) continue;
     if (typeof rectsOverlap === "function" && rectsOverlap(blastBox, target)) {
       const hitDir = (target.x + target.w * 0.5) >= cx ? 1 : -1;
       sendHitFromActorToTarget(actor.role, r, dmg, basePower, hitDir, null, 0.78, {
@@ -1943,7 +1981,7 @@ function castSelectedElementMagic(p) {
   const info = (typeof MAGIC_INFO !== "undefined" && MAGIC_INFO && MAGIC_INFO[mode]) ? MAGIC_INFO[mode] : { cost: 20, color: "#c084fc" };
   const mp = p.mp || 0;
   const maxMp = typeof MAX_MP !== "undefined" ? MAX_MP : 100;
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
 
   if (mode === "mp_charge" || mode === "magic") {
     p.mp = Math.min(maxMp, mp + 45);
@@ -2042,7 +2080,7 @@ function castSelectedElementMagic(p) {
     for (let r = 1; r <= maxP; r++) {
       if (r === p.role || isSameTeam(p.role, r) || isRoleSpectating(r)) continue;
       const target = players[r];
-      if (!target || !target.active || (target.stocks || 0) <= 0) continue;
+      if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) continue;
       const tcx = target.x + target.w * 0.5;
       const tcy = target.y + target.h * 0.5;
       const dist = Math.hypot(tcx - cx, tcy - cy);
@@ -2108,7 +2146,7 @@ function executeAttackForEntity(actor, isSmash, chargeRatio = 0, dirInput = null
 }
 
 function updateProjectilesAndBeams(dtScale) {
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   const cw = canvas ? canvas.width : 1080;
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const pr = projectiles[i];
@@ -2133,7 +2171,7 @@ function updateProjectilesAndBeams(dtScale) {
       if (r === pr.ownerRole || isSameTeam(pr.ownerRole, r) || isRoleSpectating(r)) continue;
       if (pr.hitRoles && pr.hitRoles.includes(r)) continue;
       const target = players[r];
-      if (!target || !target.active || (target.stocks || 0) <= 0) continue;
+      if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) continue;
       if (typeof rectsOverlap === "function" && rectsOverlap(pr, target)) {
         pr.hitRoles = pr.hitRoles || [];
         pr.hitRoles.push(r);
@@ -2176,7 +2214,7 @@ function updateProjectilesAndBeams(dtScale) {
       bm.hitRoles = bm.hitRoles || [];
       if (bm.hitRoles.includes(r)) continue;
       const target = players[r];
-      if (!target || !target.active || (target.stocks || 0) <= 0) continue;
+      if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) continue;
       if (typeof rectsOverlap === "function" && rectsOverlap(clipped, target)) {
         bm.hitRoles.push(r);
         sendHitFromActorToTarget(bm.ownerRole, r, dmg, power, bm.dir || 1, null, upMult, {
@@ -2206,9 +2244,9 @@ function updateBurnDebuffs(dtScale) {
     if (b.tickTimer >= 24) {
       b.tickTimer = 0;
       b.ticksLeft -= 1;
-      if (b.targetRole === myRole && !isPracticeMode) {
+      if (b.targetRole === myRole && !isPracticeMode && !isRoleSpectating(myRole)) {
         const me = players[myRole];
-        if (me && me.active && !isSpectator && (me.invincibleTimer || 0) <= 0) {
+        if (me && me.active && !me.spectator && !isSpectator && (me.invincibleTimer || 0) <= 0) {
           me.percent += b.dmgPerTick || 5;
           if (typeof sendMyState === "function") sendMyState(me, true);
         }
@@ -2226,7 +2264,7 @@ function updateBurnDebuffs(dtScale) {
 }
 
 function updateTrapsAndEffects(dtScale) {
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   for (let i = traps.length - 1; i >= 0; i--) {
     const tr = traps[i];
     tr.lifeFrames -= dtScale;
@@ -2239,7 +2277,7 @@ function updateTrapsAndEffects(dtScale) {
     for (let r = 1; r <= maxP; r++) {
       if (r === tr.ownerRole || isSameTeam(tr.ownerRole, r) || isRoleSpectating(r)) continue;
       const target = players[r];
-      if (!target || !target.active || (target.stocks || 0) <= 0) continue;
+      if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) continue;
       if (typeof rectsOverlap === "function" && rectsOverlap(tr, target)) {
         triggered = true;
         if (tr.mode === "wind") {
@@ -2278,6 +2316,10 @@ function updateTrapsAndEffects(dtScale) {
 function updateClones(dtScale) {
   for (const ownerStr of Object.keys(clones)) {
     const ownerRole = Number(ownerStr);
+    if (isRoleSpectating(ownerRole)) {
+      delete clones[ownerRole];
+      continue;
+    }
     const cl = clones[ownerRole];
     if (!cl || !cl.active) continue;
     if (cl.stun > 0) cl.stun = Math.max(0, cl.stun - dtScale);
@@ -2303,13 +2345,23 @@ function updateClones(dtScale) {
 
 function getLiveParticipants() {
   return getParticipantRoles().filter(r => {
+    if (!isCombatSlotRole(r) || isRoleSpectating(r)) return false;
     const p = players[r];
-    return p && p.active && (p.stocks || 0) > 0;
+    return p && p.active && !p.spectator && (p.stocks || 0) > 0;
   });
 }
 
 function checkMatchEndCondition() {
   if (phase !== "playing" || gameOverSent) return;
+  if (matchStartedAt > 0 && performance.now() - matchStartedAt < 1500) {
+    return;
+  }
+
+  const participants = getParticipantRoles().filter(r => isCombatSlotRole(r) && !isRoleSpectating(r));
+  if (participants.length < 2) {
+    return;
+  }
+
   const live = getLiveParticipants();
   if (live.length === 0) return;
 
@@ -2359,6 +2411,7 @@ function finishGame(info) {
       }
       if (isRankedRoom()) {
         if (typeof activeRankedPair !== "undefined") activeRankedPair = null;
+        isSpectator = true;
         phase = "map_select";
         resetPlayersForNewMatch();
         syncActivePlayersFromRoles();
@@ -2403,9 +2456,20 @@ function beginActualMatch() {
   resetPlayersForNewMatch();
   syncActivePlayersFromRoles();
   positionPlayersAtSpawn();
+
+  const maxStock = typeof MAX_STOCK !== "undefined" ? MAX_STOCK : 3;
+  for (const r of getParticipantRoles()) {
+    const p = players[r];
+    if (p && isCombatSlotRole(r) && !isRoleSpectating(r)) {
+      p.active = true;
+      p.spectator = false;
+      p.stocks = maxStock;
+    }
+  }
+
   updateLoopUI();
   updatePassphraseUI();
-  if (!isPracticeMode && myRole !== 0 && !isSpectator) {
+  if (!isPracticeMode && myRole > 0 && !isSpectator && !isRoleSpectating(myRole)) {
     if (typeof sendMyState === "function") sendMyState(players[myRole], true);
     if (isHost() && typeof sendLoopStateSync === "function") sendLoopStateSync();
   }
@@ -2424,7 +2488,7 @@ function checkAllReadyAndStartCountdown() {
   }
 
   syncReadyRolesToActive();
-  const participants = activeRoles.filter(r => !isRoleSpectating(r));
+  const participants = activeRoles.filter(r => isCombatSlotRole(r) && !isRoleSpectating(r));
   const allReady = participants.length >= 2 && participants.every(r => readyRoles.has(r));
   if (allReady && (phase === "map_select" || phase === "char_select")) {
     startTenSecondCountdown();
@@ -2436,15 +2500,18 @@ function checkAllReadyAndStartCountdown() {
 
 function startRankedPairMatch(pair) {
   if (!pair || !pair.a || !pair.b) return;
+  const a = Number(pair.a);
+  const b = Number(pair.b);
+  if (!isCombatSlotRole(a) || !isCombatSlotRole(b) || a === b) return;
   clearTimers();
   if (typeof activeRankedPair !== "undefined") {
-    activeRankedPair = { a: Number(pair.a), b: Number(pair.b), stageKey: pair.stageKey || "battlefield" };
+    activeRankedPair = { a, b, stageKey: pair.stageKey || "battlefield" };
   }
   if (typeof isInRankedQueue !== "undefined") isInRankedQueue = false;
   if (typeof rankedQueuedSinceMs !== "undefined") rankedQueuedSinceMs = 0;
   if (typeof rankedQueueEntries !== "undefined") {
-    delete rankedQueueEntries[Number(pair.a)];
-    delete rankedQueueEntries[Number(pair.b)];
+    delete rankedQueueEntries[a];
+    delete rankedQueueEntries[b];
   }
   if (pair.stageKey && typeof STAGES !== "undefined" && STAGES[pair.stageKey]) {
     currentStageKey = pair.stageKey;
@@ -2452,7 +2519,7 @@ function startRankedPairMatch(pair) {
   }
   gameMode = "ffa";
   if (modeSelectEl) modeSelectEl.value = "ffa";
-  isSpectator = (myRole !== Number(pair.a) && myRole !== Number(pair.b));
+  isSpectator = (myRole !== a && myRole !== b);
   beginActualMatch();
 }
 
@@ -2541,7 +2608,7 @@ function updateLoopUI() {
 
   const isReady = isPracticeMode ? isPracticeReady : (myRole > 0 && readyRoles.has(myRole));
   if (readyToggleBtnEl) {
-    readyToggleBtnEl.disabled = phase === "playing" || phase === "countdown" || isSpectator || (!isPracticeMode && myRole === 0);
+    readyToggleBtnEl.disabled = phase === "playing" || phase === "countdown" || isSpectator || isRoleSpectating(myRole) || (!isPracticeMode && myRole === 0);
     readyToggleBtnEl.classList.toggle("ready-active", isReady);
     readyToggleBtnEl.textContent = isReady ? "✔ 完了済み" : "✅ 完了";
   }
@@ -2550,8 +2617,8 @@ function updateLoopUI() {
     if (isPracticeMode) {
       readySummaryEl.textContent = isPracticeReady ? "1/1" : "0/1";
     } else {
-      const readyCount = [...readyRoles].filter(r => !isRoleSpectating(r)).length;
-      const partCount = activeRoles.filter(r => !isRoleSpectating(r)).length;
+      const readyCount = [...readyRoles].filter(r => isCombatSlotRole(r) && !isRoleSpectating(r)).length;
+      const partCount = activeRoles.filter(r => isCombatSlotRole(r) && !isRoleSpectating(r)).length;
       readySummaryEl.textContent = `${readyCount}/${partCount}`;
     }
   }
@@ -2647,7 +2714,7 @@ function isEntityOutOfBlastZone(ent) {
 }
 
 function handleEntityBlastKo(ent) {
-  if (!ent) return false;
+  if (!ent || ent.spectator || isRoleSpectating(ent.role)) return false;
   if (!isEntityOutOfBlastZone(ent)) return false;
 
   const nextStocks = Math.max(0, (ent.stocks || 0) - 1);
@@ -2665,6 +2732,7 @@ function handleEntityBlastKo(ent) {
   }
   const updated = players[ent.role] || ent;
   updated.stocks = nextStocks;
+  updated.spectator = false;
 
   if (nextStocks <= 0) {
     updated.active = false;
@@ -2693,7 +2761,7 @@ function handleEntityBlastKo(ent) {
 }
 
 function updateLocalPlayer(me, dtScale, nowMs) {
-  if (!me || !me.active || isSpectator || (me.stocks || 0) <= 0) return;
+  if (!me || !me.active || me.spectator || isSpectator || isRoleSpectating(me.role) || (me.stocks || 0) <= 0) return;
   const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[me.charKey]) ? CHAR_SPECS[me.charKey] : { maxJumps: 2, lightDmg: 8, lightPower: 6, smashDmg: 16, jumpPower: -11, shieldDrain: 0.4 };
   const maxJumps = getMaxJumpsForPlayer(me);
   const prevX = me.x;
@@ -2705,7 +2773,7 @@ function updateLocalPlayer(me, dtScale, nowMs) {
 
   const maxMp = typeof MAX_MP !== "undefined" ? MAX_MP : 100;
   const maxShield = typeof MAX_SHIELD !== "undefined" ? MAX_SHIELD : 100;
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
 
   if (me.charKey === "elementalist") {
     me.mp = Math.min(maxMp, (me.mp || 0) + 0.16 * dtScale);
@@ -2832,7 +2900,7 @@ function updateLocalPlayer(me, dtScale, nowMs) {
       for (let r = 1; r <= maxP; r++) {
         if (r === me.role || isSameTeam(me.role, r) || isRoleSpectating(r)) continue;
         const target = players[r];
-        if (!target || !target.active || (target.stocks || 0) <= 0) continue;
+        if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) continue;
         if (typeof doesMeleeHitEntity === "function" && doesMeleeHitEntity(hb, originX, originY, target)) {
           me.hasHit = true;
           const hitDir = hb.atkDir === "up" ? (me.vx >= 0 ? 1 : -1) : me.facing;
@@ -2861,7 +2929,7 @@ function update(dtScale, nowMs) {
 
   const maxMp = typeof MAX_MP !== "undefined" ? MAX_MP : 100;
   const maxUlt = typeof ULTIMATE_MAX_GAUGE !== "undefined" ? ULTIMATE_MAX_GAUGE : 500;
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   for (let r = 1; r <= maxP; r++) {
     const p = players[r];
     if (!p) continue;
@@ -2896,7 +2964,7 @@ function update(dtScale, nowMs) {
         checkMatchEndCondition();
       }
     } else if (!isPublicLobbyRoom() && !entryBlockedByHost && !isRoomFullBlocked) {
-      if (!isSpectator && myRole >= 1 && myRole <= maxP) {
+      if (!isSpectator && !isRoleSpectating(myRole) && myRole >= 1 && myRole <= maxP) {
         updateLocalPlayer(players[myRole], dtScale, nowMs);
       }
       updateClones(dtScale);
@@ -2932,12 +3000,12 @@ window.addEventListener("keydown", (e) => {
   const firstPress = !keys[code];
   keys[code] = true;
 
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
-  if (phase !== "playing" || isSpectator) return;
+  const maxP = getMaxBattlePlayersCount();
+  if (phase !== "playing" || isSpectator || isRoleSpectating(myRole)) return;
   if (isPracticeMode && isPracticeStopped) return;
   if (myRole < 1 || myRole > maxP) return;
   const me = players[myRole];
-  if (!me || !me.active || (me.stocks || 0) <= 0 || me.stun > 0) return;
+  if (!me || !me.active || me.spectator || (me.stocks || 0) <= 0 || me.stun > 0) return;
 
   if (firstPress && (code === "Space" || code === "ArrowUp" || code === "KeyW")) {
     const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[me.charKey]) ? CHAR_SPECS[me.charKey] : { jumpPower: -11 };
@@ -2996,11 +3064,11 @@ window.addEventListener("keyup", (e) => {
   const code = e.code;
   keys[code] = false;
 
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
-  if (!hasEnteredLobby || phase !== "playing" || isSpectator) return;
+  const maxP = getMaxBattlePlayersCount();
+  if (!hasEnteredLobby || phase !== "playing" || isSpectator || isRoleSpectating(myRole)) return;
   if (myRole < 1 || myRole > maxP) return;
   const me = players[myRole];
-  if (!me) return;
+  if (!me || me.spectator) return;
 
   if (code === "KeyK" || code === "KeyX") {
     me.smashPendingStop = false;
@@ -3023,7 +3091,7 @@ function updateCharDescriptionInline() {
 }
 
 function populateCharSelects() {
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   if (typeof CHAR_SPECS === "undefined") return;
 
   if (charSelectDropdownEl) {
@@ -3071,7 +3139,7 @@ function populateCharSelects() {
 
 function renderColorPalette() {
   if (!colorPaletteEl) return;
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   colorPaletteEl.innerHTML = "";
 
   SAFE_COLOR_CHOICES.forEach(c => {
@@ -3153,7 +3221,7 @@ function applyInlineNicknameChange() {
     if (gateNameInputEl) gateNameInputEl.value = myName;
     return;
   }
-  const maxP = typeof MAX_BATTLE_PLAYERS !== "undefined" ? MAX_BATTLE_PLAYERS : 4;
+  const maxP = getMaxBattlePlayersCount();
   const nextName = (inlineNameInputEl ? inlineNameInputEl.value : "").trim().slice(0, 14);
   myName = nextName || "Player";
   saveNicknameToStorage(myName);
@@ -3322,7 +3390,7 @@ function bindUiEvents() {
 
   if (readyToggleBtnEl) {
     readyToggleBtnEl.addEventListener("click", () => {
-      if (isSpectator || isRankedRoom()) return;
+      if (isSpectator || isRoleSpectating(myRole) || isRankedRoom()) return;
       if (isPracticeMode) {
         isPracticeReady = !isPracticeReady;
         checkAllReadyAndStartCountdown();
