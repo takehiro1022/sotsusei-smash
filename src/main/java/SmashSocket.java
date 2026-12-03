@@ -1,7 +1,13 @@
 import java.io.IOException;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import jakarta.websocket.OnClose;
 import jakarta.websocket.OnError;
@@ -20,8 +26,26 @@ public class SmashSocket {
     private static final int MAX_ROOM_ID_LENGTH = 32;
     private static final int MAX_MESSAGE_LENGTH = 65536;
 
+    // PostgreSQL 接続設定（環境変数優先、未設定時はローカルDBを使用）
+    private static final String DB_URL = resolveEnvOrDefault("PG_URL", "jdbc:postgresql://localhost:5432/smash_db");
+    private static final String DB_USER = resolveEnvOrDefault("PG_USER", "postgres");
+    private static final String DB_PASSWORD = resolveEnvOrDefault("PG_PASSWORD", "2580");
+
     // 合言葉(roomId) -> 部屋状態
     private static final Map<String, Room> rooms = new ConcurrentHashMap<>();
+
+    static {
+        try {
+            Class.forName("org.postgresql.Driver");
+        } catch (ClassNotFoundException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private static String resolveEnvOrDefault(String key, String defaultValue) {
+        String value = System.getenv(key);
+        return (value != null && !value.isBlank()) ? value.trim() : defaultValue;
+    }
 
     private static class Room {
         final String id;
@@ -121,11 +145,99 @@ public class SmashSocket {
             return;
         }
 
+        if (RANKED_ROOM_ID.equals(room.id) && message.contains("\"type\":\"gameover\"")) {
+            saveRankedMatchAsync(room.id, message);
+        }
+
         for (Session session : room.players.keySet()) {
             if (session != null && session.isOpen() && !session.equals(sender)) {
                 safeSend(session, message);
             }
         }
+    }
+
+    private void saveRankedMatchAsync(String roomId, String message) {
+        Thread.ofVirtual().start(() -> saveRankedMatch(roomId, message));
+    }
+
+    private void saveRankedMatch(String roomId, String message) {
+        Integer winnerRole = extractIntField(message, "winnerRole");
+        Integer delta = extractIntField(message, "delta");
+        Integer ratingAfter = extractIntField(message, "rating");
+        String winnerName = extractStringField(message, "winnerName");
+        if (winnerName == null || winnerName.isBlank()) {
+            winnerName = winnerRole != null ? ("Player" + winnerRole) : "Unknown";
+        }
+        String playerKey = roomId + ":" + winnerName;
+
+        String insertMatchSql = """
+            INSERT INTO ranked_matches
+              (room_id, winner_role, winner_key, winner_name, winner_delta, raw_payload)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """;
+
+        String upsertPlayerSql = """
+            INSERT INTO ranked_players
+              (player_key, player_name, rating, peak_rating, wins, losses, updated_at)
+            VALUES (?, ?, COALESCE(?, 1500), COALESCE(?, 1500), 1, 0, CURRENT_TIMESTAMP)
+            ON CONFLICT (player_key) DO UPDATE SET
+              player_name = EXCLUDED.player_name,
+              rating      = COALESCE(EXCLUDED.rating, ranked_players.rating),
+              peak_rating = GREATEST(
+                              ranked_players.peak_rating,
+                              COALESCE(EXCLUDED.rating, ranked_players.rating)
+                            ),
+              wins        = ranked_players.wins + 1,
+              updated_at  = CURRENT_TIMESTAMP
+            """;
+
+        try (Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
+            conn.setAutoCommit(false);
+
+            try (PreparedStatement psMatch = conn.prepareStatement(insertMatchSql)) {
+                psMatch.setString(1, roomId);
+                if (winnerRole != null) psMatch.setInt(2, winnerRole);
+                else psMatch.setNull(2, java.sql.Types.INTEGER);
+                psMatch.setString(3, playerKey);
+                psMatch.setString(4, winnerName);
+                if (delta != null) psMatch.setInt(5, delta);
+                else psMatch.setNull(5, java.sql.Types.INTEGER);
+                psMatch.setString(6, message);
+                psMatch.executeUpdate();
+            }
+
+            if (ratingAfter != null) {
+                try (PreparedStatement psPlayer = conn.prepareStatement(upsertPlayerSql)) {
+                    psPlayer.setString(1, playerKey);
+                    psPlayer.setString(2, winnerName);
+                    psPlayer.setInt(3, ratingAfter);
+                    psPlayer.setInt(4, ratingAfter);
+                    psPlayer.executeUpdate();
+                }
+            }
+
+            conn.commit();
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private static Integer extractIntField(String json, String fieldName) {
+        Matcher m = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*(-?\\d+)").matcher(json);
+        if (m.find()) {
+            try {
+                return Integer.parseInt(m.group(1));
+            } catch (NumberFormatException ignored) {}
+        }
+        return null;
+    }
+
+    private static String extractStringField(String json, String fieldName) {
+        Matcher m = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
+        if (m.find()) {
+            return m.group(1);
+        }
+        return null;
     }
 
     @OnClose
