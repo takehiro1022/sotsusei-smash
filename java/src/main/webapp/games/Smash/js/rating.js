@@ -60,6 +60,17 @@ let rankedQueuedSinceMs = 0;
 let lastRankedOpponentRole = 0;
 let activeRankedPair = null;
 
+function persistRatingStateOnly() {
+  myPeakRating = Math.max(myPeakRating, myRating);
+  localStorage.setItem("smash_player_rating", String(myRating));
+  localStorage.setItem("smash_peak_rating", String(myPeakRating));
+  localStorage.setItem("smash_player_stats", JSON.stringify(myStats));
+  localStorage.setItem("smash_unlocked_titles", JSON.stringify(unlockedTitles));
+  localStorage.setItem("smash_equipped_title", equippedTitle);
+  rebuildTitleSelectOptions();
+  updateRatingBadge();
+}
+
 function saveRatingAndTitles() {
   myPeakRating = Math.max(myPeakRating, myRating);
   localStorage.setItem("smash_player_rating", String(myRating));
@@ -70,6 +81,32 @@ function saveRatingAndTitles() {
   syncTitleUnlockConditions();
   rebuildTitleSelectOptions();
   updateRatingBadge();
+}
+
+function syncRatingFromServerProfile(meData) {
+  if (!meData || typeof meData !== "object") return;
+  const serverRp = Number(meData.rating);
+  const serverPeak = Number(meData.peakRating);
+  const serverWins = Number(meData.wins);
+  const serverLosses = Number(meData.losses);
+
+  if (Number.isFinite(serverRp) && serverRp >= 100) {
+    myRating = Math.floor(serverRp);
+  }
+  if (Number.isFinite(serverPeak) && serverPeak >= 100) {
+    myPeakRating = Math.max(Math.floor(serverPeak), myRating);
+  } else {
+    myPeakRating = Math.max(myPeakRating, myRating);
+  }
+  if (Number.isFinite(serverWins) && serverWins >= 0 && Number.isFinite(serverLosses) && serverLosses >= 0) {
+    myStats.wins = Math.floor(serverWins);
+    myStats.losses = Math.floor(serverLosses);
+    myStats.matches = Math.max(myStats.matches || 0, myStats.wins + myStats.losses);
+  }
+  persistRatingStateOnly();
+  if (typeof syncMyRankedProfile === "function") {
+    syncMyRankedProfile();
+  }
 }
 
 function unlockTitleIfNeeded(titleId, newlyUnlockedList) {
@@ -354,6 +391,210 @@ function applyRankedResultDelta(info) {
   saveRatingAndTitles();
   syncMyRankedProfile();
 
+  if (!isPracticeMode && typeof ws !== "undefined" && ws && ws.readyState === WebSocket.OPEN) {
+    const myDisplayName = typeof getDisplayNameOfRole === "function"
+      ? getDisplayNameOfRole(myRole)
+      : (myName || `Player${myRole}`);
+    const oppDisplayName = oppRole && typeof getDisplayNameOfRole === "function"
+      ? getDisplayNameOfRole(oppRole)
+      : `Player${oppRole || 2}`;
+    const matchId = activeRankedPair
+      ? `${activeRankedPair.a}-${activeRankedPair.b}-${typeof matchStartedAt !== "undefined" ? matchStartedAt : Date.now()}`
+      : `${myRole}-${Date.now()}`;
+
+    const rankedPayload = {
+      type: "ranked_result",
+      roomId: "__ranked_room__",
+      matchId,
+      winnerRole: Number(info.winnerRole),
+      loserRole: oppRole || (Number(info.winnerRole) === 1 ? 2 : 1),
+      winnerName: iWon ? myDisplayName : oppDisplayName,
+      loserName: iWon ? oppDisplayName : myDisplayName
+    };
+    if (typeof safeWsSend === "function") {
+      safeWsSend(rankedPayload);
+    } else {
+      try {
+        ws.send(JSON.stringify(rankedPayload));
+      } catch (_) {}
+    }
+  }
+
   const actualDelta = nextRating - prevRating;
   return { iWon, delta: actualDelta, rating: nextRating, peak: myPeakRating };
+}
+
+function getRankingApiUrl() {
+  if (typeof getAuthApiUrl === "function") {
+    return getAuthApiUrl().replace(/\/api\/auth\/?$/, "/api/ranking");
+  }
+  const parts = (location.pathname || "/").split("/").filter(Boolean);
+  const contextRoot = parts.length > 0 ? `/${parts[0]}` : "";
+  return `${contextRoot}/api/ranking`;
+}
+
+function escapeRankingHtml(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function buildFallbackRankingData() {
+  const defaultRating = typeof DEFAULT_RATING !== "undefined" ? DEFAULT_RATING : 1500;
+  const currentName = (typeof loggedInUsername !== "undefined" && loggedInUsername)
+    ? loggedInUsername
+    : ((typeof myName !== "undefined" && myName) ? myName : "Player");
+  const wins = myStats ? (myStats.wins || 0) : 0;
+  const losses = myStats ? (myStats.losses || 0) : 0;
+  const total = wins + losses;
+  const winRate = total > 0 ? Math.round((wins * 1000) / total) / 10 : 0.0;
+
+  const me = {
+    playerName: currentName,
+    rating: myRating || defaultRating,
+    peakRating: myPeakRating || defaultRating,
+    wins,
+    losses,
+    winRate
+  };
+
+  const mapByName = new Map();
+  if (typeof rankedRosterProfiles !== "undefined" && rankedRosterProfiles) {
+    Object.values(rankedRosterProfiles).forEach(prof => {
+      if (!prof || !prof.name) return;
+      mapByName.set(prof.name, {
+        playerName: prof.name,
+        rating: Number(prof.rating) || defaultRating,
+        peakRating: Number(prof.rating) || defaultRating,
+        wins: 0,
+        losses: 0,
+        winRate: 0.0
+      });
+    });
+  }
+  mapByName.set(me.playerName, me);
+
+  const sorted = [...mapByName.values()]
+    .sort((a, b) => b.rating - a.rating || b.wins - a.wins)
+    .map((item, idx) => Object.assign({ rank: idx + 1 }, item));
+
+  return {
+    ok: true,
+    ranking: sorted,
+    me,
+    isFallback: true
+  };
+}
+
+async function fetchAndRenderRanking(limit = 20, syncLocalFromServer = true) {
+  const contentEl = document.getElementById("ranking-content");
+  if (!contentEl) return;
+  contentEl.innerHTML = `<div class="ranking-empty">ランキングを読み込み中...</div>`;
+
+  let data = null;
+  try {
+    const res = await fetch(`${getRankingApiUrl()}?limit=${encodeURIComponent(limit)}`, {
+      credentials: "include"
+    });
+    if (res.ok) {
+      data = await res.json();
+    }
+  } catch (_) {
+    data = null;
+  }
+
+  if (!data || !data.ok) {
+    data = buildFallbackRankingData();
+  } else if (syncLocalFromServer && data.me && typeof loggedInUsername !== "undefined" && loggedInUsername) {
+    syncRatingFromServerProfile(data.me);
+  }
+
+  const me = data.me;
+  const meHtml = me
+    ? `<div class="ranking-me-box">
+         <div>
+           <strong>${escapeRankingHtml(me.playerName)}</strong>
+           <span style="color:#cbd5e1;margin-left:8px;">${me.wins}勝 ${me.losses}敗（勝率 ${Number(me.winRate || 0).toFixed(1)}%）</span>
+         </div>
+         <div class="ranking-me-rp">${me.rating} RP <span style="font-size:12px;color:#cbd5e1;">/ 最高 ${me.peakRating} RP</span></div>
+       </div>`
+    : `<div class="ranking-me-box">
+         <span style="color:#cbd5e1;">ログインすると自分のレートと戦績がDBに紐づいて表示されます。</span>
+       </div>`;
+
+  const rows = Array.isArray(data.ranking) ? data.ranking : [];
+  const rowsHtml = rows.length > 0
+    ? rows.map(row => {
+        const rankNum = Number(row.rank) || 0;
+        const cls = rankNum >= 1 && rankNum <= 3 ? ` class="rank-${rankNum}"` : "";
+        const rateText = Number(row.winRate || 0).toFixed(1);
+        return `
+          <tr${cls}>
+            <td>#${rankNum}</td>
+            <td>${escapeRankingHtml(row.playerName)}</td>
+            <td><strong>${row.rating} RP</strong></td>
+            <td>${row.peakRating} RP</td>
+            <td>${row.wins}勝 ${row.losses}敗</td>
+            <td>${rateText}%</td>
+          </tr>
+        `;
+      }).join("")
+    : `<tr><td colspan="6" class="ranking-empty">まだランキングデータがありません。</td></tr>`;
+
+  const noteHtml = data.isFallback
+    ? `<div style="font-size:11px;color:#94a3b8;text-align:right;">※ 現在のローカル・セッション情報を表示中</div>`
+    : "";
+
+  contentEl.innerHTML = `
+    ${meHtml}
+    <table class="ranking-table">
+      <thead>
+        <tr>
+          <th>順位</th>
+          <th>プレイヤー</th>
+          <th>レート</th>
+          <th>最高</th>
+          <th>戦績</th>
+          <th>勝率</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    ${noteHtml}
+  `;
+}
+
+function bindRankingUiEvents() {
+  const modal = document.getElementById("ranking-modal");
+  const openBtn = document.getElementById("open-ranking-btn");
+  const closeBtn = document.getElementById("close-ranking-btn");
+  const refreshBtn = document.getElementById("refresh-ranking-btn");
+
+  if (!modal) return;
+
+  const openModal = () => {
+    modal.classList.remove("hidden");
+    fetchAndRenderRanking(20, true);
+  };
+
+  const closeModal = () => {
+    modal.classList.add("hidden");
+  };
+
+  if (openBtn) openBtn.addEventListener("click", openModal);
+  if (closeBtn) closeBtn.addEventListener("click", closeModal);
+  if (refreshBtn) refreshBtn.addEventListener("click", () => fetchAndRenderRanking(20, true));
+
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeModal();
+  });
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", bindRankingUiEvents);
+} else {
+  bindRankingUiEvents();
 }

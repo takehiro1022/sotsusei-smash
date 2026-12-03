@@ -44,12 +44,26 @@
   <button id="save-inline-name-btn" class="btn secondary" type="button">変更</button>
   <span id="rating-badge">1500 RP</span>
   <select id="title-select" title="称号"></select>
+  <button id="open-ranking-btn" class="btn secondary" type="button">🏆 ランキング</button>
   <div class="divider"></div>
   <button id="public-room-btn" class="btn secondary" type="button">ロビー</button>
   <button id="open-ranked-btn" class="btn ranked" type="button">🏆 レート戦</button>
   <button id="open-practice-btn" class="btn practice" type="button">🤖 練習場</button>
   <input id="passphrase-input" type="text" maxlength="32" placeholder="合言葉">
   <button id="join-passphrase-btn" class="btn" type="button">合言葉入室</button>
+</div>
+
+<div id="ranking-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="ranking-modal-title">
+  <div class="ranking-modal-card">
+    <div class="ranking-modal-header">
+      <h3 id="ranking-modal-title">🏆 レートランキング</h3>
+      <div class="ranking-modal-actions">
+        <button id="refresh-ranking-btn" class="btn secondary" type="button">🔄 更新</button>
+        <button id="close-ranking-btn" class="btn secondary" type="button">閉じる</button>
+      </div>
+    </div>
+    <div id="ranking-content">読み込み中...</div>
+  </div>
 </div>
 
 <div class="panel-row hidden" id="ranked-queue-row">

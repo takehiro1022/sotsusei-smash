@@ -2,14 +2,16 @@ import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import jakarta.servlet.http.HttpSession;
+import jakarta.websocket.EndpointConfig;
 import jakarta.websocket.HandshakeResponse;
 import jakarta.websocket.OnClose;
 import jakarta.websocket.OnError;
@@ -20,23 +22,44 @@ import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.ServerEndpoint;
 import jakarta.websocket.server.ServerEndpointConfig;
 
-@ServerEndpoint(value = "/smash-ws", configurator = SmashSocket.AuthConfigurator.class)
+@ServerEndpoint(value = "/smash-ws", configurator = SmashSocket.SessionConfigurator.class)
 public class SmashSocket {
-    private static final int MAX_BATTLE_PLAYERS = 4;
-    private static final int MAX_RANKED_ROOM_PLAYERS = 20;
-    private static final int MAX_LOBBY_PLAYERS = 30;
-    private static final String DEFAULT_ROOM = "default";
-    private static final String RANKED_ROOM_ID = "__ranked_room__";
-    private static final int MAX_ROOM_ID_LENGTH = 32;
-    private static final int MAX_MESSAGE_LENGTH = 65536;
 
-    // PostgreSQL 接続設定（環境変数優先、未設定時はローカルDBを使用）
+    public static class SessionConfigurator extends ServerEndpointConfig.Configurator {
+        public static final String PROP_USERNAME = "loggedInUsername";
+
+        @Override
+        public void modifyHandshake(ServerEndpointConfig sec, HandshakeRequest request, HandshakeResponse response) {
+            Object httpSessionObj = request.getHttpSession();
+            if (httpSessionObj instanceof HttpSession session) {
+                Object userObj = session.getAttribute(PROP_USERNAME);
+                if (userObj != null && !userObj.toString().isBlank()) {
+                    sec.getUserProperties().put(PROP_USERNAME, userObj.toString().trim());
+                }
+            }
+        }
+    }
+
+    private static final String RANKED_ROOM_ID = "__ranked_room__";
+    private static final int DEFAULT_RATING = 1500;
+    private static final int K_FACTOR = 32;
+
     private static final String DB_URL = resolveEnvOrDefault("PG_URL", "jdbc:postgresql://localhost:5432/smash_db");
     private static final String DB_USER = resolveEnvOrDefault("PG_USER", "postgres");
     private static final String DB_PASSWORD = resolveEnvOrDefault("PG_PASSWORD", "2580");
 
-    // 合言葉(roomId) -> 部屋状態
-    private static final Map<String, Room> rooms = new ConcurrentHashMap<>();
+    // sessionId -> WebSocket Session
+    private static final Map<String, Session> SESSIONS = new ConcurrentHashMap<>();
+    // sessionId -> roomId
+    private static final Map<String, String> SESSION_ROOMS = new ConcurrentHashMap<>();
+    // sessionId -> role (1..20)
+    private static final Map<String, Integer> SESSION_ROLES = new ConcurrentHashMap<>();
+    // sessionId -> loggedInUsername (null if guest)
+    private static final Map<String, String> SESSION_USERS = new ConcurrentHashMap<>();
+    // 同一マッチの二重保存防止キー
+    private static final Set<String> PROCESSED_MATCHES = ConcurrentHashMap.newKeySet();
+    // ルームごとの採番カウンタ
+    private static final Map<String, AtomicInteger> ROOM_ROLE_SEQ = new ConcurrentHashMap<>();
 
     static {
         try {
@@ -46,317 +69,422 @@ public class SmashSocket {
         }
     }
 
-    public static class AuthConfigurator extends ServerEndpointConfig.Configurator {
-        @Override
-        public void modifyHandshake(ServerEndpointConfig sec, HandshakeRequest request, HandshakeResponse response) {
-            if (sec == null || request == null) return;
-            Object httpSessionObj = request.getHttpSession();
-            if (httpSessionObj instanceof HttpSession httpSession) {
-                String user = extractLoggedInUser(httpSession);
-                if (user != null && !user.isBlank()) {
-                    sec.getUserProperties().put("authUser", user.trim());
-                }
-            }
-        }
-
-        private String extractLoggedInUser(HttpSession session) {
-            String[] keys = { "authUser", "username", "loginUser", "user" };
-            for (String key : keys) {
-                Object val = session.getAttribute(key);
-                if (val instanceof String str && !str.isBlank()) {
-                    return str.trim();
-                }
-            }
-            return null;
-        }
-    }
-
     private static String resolveEnvOrDefault(String key, String defaultValue) {
         String value = System.getenv(key);
         return (value != null && !value.isBlank()) ? value.trim() : defaultValue;
     }
 
-    private static class Room {
-        final String id;
-        final int maxPlayers;
-        // Session -> 役割番号(1..maxPlayers)
-        final Map<Session, Integer> players = new ConcurrentHashMap<>();
-        boolean closed = false;
-
-        Room(String id, int maxPlayers) {
-            this.id = id;
-            this.maxPlayers = maxPlayers;
-        }
-
-        int allocateRole() {
-            for (int role = 1; role <= maxPlayers; role++) {
-                if (!players.containsValue(role)) {
-                    return role;
-                }
-            }
-            return -1;
-        }
-
-        String buildRoomJson() {
-            StringBuilder sb = new StringBuilder();
-            sb.append("{\"type\":\"room\",\"room\":\"")
-              .append(escapeJson(id))
-              .append("\",\"maxPlayers\":").append(maxPlayers)
-              .append(",\"roles\":[");
-            boolean first = true;
-            for (int role = 1; role <= maxPlayers; role++) {
-                if (players.containsValue(role)) {
-                    if (!first) sb.append(",");
-                    sb.append(role);
-                    first = false;
-                }
-            }
-            sb.append("]}");
-            return sb.toString();
-        }
-    }
-
     @OnOpen
-    public void onOpen(Session session) throws IOException {
-        if (session == null) return;
+    public void onOpen(Session session, EndpointConfig config) {
+        SESSIONS.put(session.getId(), session);
+        Object userObj = config.getUserProperties().get(SessionConfigurator.PROP_USERNAME);
+        if (userObj != null && !userObj.toString().isBlank()) {
+            SESSION_USERS.put(session.getId(), userObj.toString().trim());
+        }
 
-        String roomId = extractRoomId(session);
-        int capacity = getRoomCapacity(roomId);
-
-        while (true) {
-            Room room = rooms.computeIfAbsent(roomId, id -> new Room(id, capacity));
-            int role;
-            synchronized (room) {
-                if (room.closed) {
-                    continue;
-                }
-                role = room.allocateRole();
-                if (role == -1) {
-                    cleanupRoomIfEmpty(room);
-                    safeSend(session, "{\"type\":\"full\",\"room\":\"" + escapeJson(roomId)
-                            + "\",\"maxPlayers\":" + room.maxPlayers + "}");
-                    try {
-                        session.close();
-                    } catch (IOException ignored) {}
-                    return;
-                }
-                room.players.put(session, role);
-                session.getUserProperties().put("roomId", roomId);
+        String roomId = "lobby";
+        Map<String, List<String>> params = session.getRequestParameterMap();
+        if (params != null && params.get("room") != null && !params.get("room").isEmpty()) {
+            String qRoom = params.get("room").get(0);
+            if (qRoom != null && !qRoom.isBlank()) {
+                roomId = qRoom.trim();
             }
-
-            safeSend(session, "{\"type\":\"role\",\"role\":" + role + ",\"room\":\""
-                    + escapeJson(roomId) + "\",\"maxPlayers\":" + room.maxPlayers + "}");
-            broadcastRoom(room);
-            return;
         }
-    }
-
-    private int getRoomCapacity(String roomId) {
-        if (DEFAULT_ROOM.equals(roomId)) {
-            return MAX_LOBBY_PLAYERS;
-        }
-        if (RANKED_ROOM_ID.equals(roomId)) {
-            return MAX_RANKED_ROOM_PLAYERS;
-        }
-        return MAX_BATTLE_PLAYERS;
+        assignSessionToRoom(session, roomId, 0, null);
     }
 
     @OnMessage
-    public void onMessage(String message, Session sender) {
-        if (message == null || sender == null) {
-            return;
-        }
-        if (message.length() > MAX_MESSAGE_LENGTH) {
-            return;
-        }
-        Room room = getRoom(sender);
-        if (room == null || !room.players.containsKey(sender)) {
+    public void onMessage(String message, Session session) {
+        if (message == null || message.isBlank()) {
             return;
         }
 
-        if (RANKED_ROOM_ID.equals(room.id) && message.contains("\"type\":\"gameover\"")) {
-            saveRankedMatchAsync(room.id, message, sender);
+        String type = extractJsonString(message, "type");
+        if (type == null) {
+            return;
         }
 
-        for (Session session : room.players.keySet()) {
-            if (session != null && session.isOpen() && !session.equals(sender)) {
-                safeSend(session, message);
-            }
-        }
-    }
-
-    private String resolveSessionUser(Session session) {
-        if (session == null || session.getUserProperties() == null) return null;
-        Object u = session.getUserProperties().get("authUser");
-        return (u instanceof String s && !s.isBlank()) ? s.trim() : null;
-    }
-
-    private void saveRankedMatchAsync(String roomId, String message, Session sender) {
-        String sessionUser = resolveSessionUser(sender);
-        Thread.ofVirtual().start(() -> saveRankedMatch(roomId, message, sessionUser));
-    }
-
-    private void saveRankedMatch(String roomId, String message, String sessionUser) {
-        Integer winnerRole = extractIntField(message, "winnerRole");
-        Integer delta = extractIntField(message, "delta");
-        Integer ratingAfter = extractIntField(message, "rating");
-        String winnerName = extractStringField(message, "winnerName");
-
-        if (sessionUser != null && !sessionUser.isBlank()) {
-            winnerName = sessionUser.trim();
-        } else if (winnerName == null || winnerName.isBlank()) {
-            winnerName = winnerRole != null ? ("Player" + winnerRole) : "Unknown";
-        }
-        String playerKey = roomId + ":" + winnerName;
-
-        String insertMatchSql = """
-            INSERT INTO ranked_matches
-              (room_id, winner_role, winner_key, winner_name, winner_delta, raw_payload)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """;
-
-        String upsertPlayerSql = """
-            INSERT INTO ranked_players
-              (player_key, player_name, rating, peak_rating, wins, losses, updated_at)
-            VALUES (?, ?, COALESCE(?, 1500), COALESCE(?, 1500), 1, 0, CURRENT_TIMESTAMP)
-            ON CONFLICT (player_key) DO UPDATE SET
-              player_name = EXCLUDED.player_name,
-              rating      = COALESCE(EXCLUDED.rating, ranked_players.rating),
-              peak_rating = GREATEST(
-                              ranked_players.peak_rating,
-                              COALESCE(EXCLUDED.rating, ranked_players.rating)
-                            ),
-              wins        = ranked_players.wins + 1,
-              updated_at  = CURRENT_TIMESTAMP
-            """;
-
-        try (Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
-            conn.setAutoCommit(false);
-
-            try (PreparedStatement psMatch = conn.prepareStatement(insertMatchSql)) {
-                psMatch.setString(1, roomId);
-                if (winnerRole != null) psMatch.setInt(2, winnerRole);
-                else psMatch.setNull(2, java.sql.Types.INTEGER);
-                psMatch.setString(3, playerKey);
-                psMatch.setString(4, winnerName);
-                if (delta != null) psMatch.setInt(5, delta);
-                else psMatch.setNull(5, java.sql.Types.INTEGER);
-                psMatch.setString(6, message);
-                psMatch.executeUpdate();
-            }
-
-            if (ratingAfter != null) {
-                try (PreparedStatement psPlayer = conn.prepareStatement(upsertPlayerSql)) {
-                    psPlayer.setString(1, playerKey);
-                    psPlayer.setString(2, winnerName);
-                    psPlayer.setInt(3, ratingAfter);
-                    psPlayer.setInt(4, ratingAfter);
-                    psPlayer.executeUpdate();
+        switch (type) {
+            case "join" -> {
+                String roomId = extractJsonString(message, "roomId");
+                if (roomId == null || roomId.isBlank()) {
+                    roomId = extractJsonString(message, "room");
                 }
+                int reqRole = extractJsonInt(message, "role", 0);
+                String name = extractJsonString(message, "name");
+                assignSessionToRoom(session, roomId, reqRole, name);
             }
-
-            conn.commit();
-        } catch (SQLException e) {
-            e.printStackTrace();
+            case "hello" -> {
+                String roomId = extractJsonString(message, "room");
+                if (roomId == null || roomId.isBlank()) {
+                    roomId = extractJsonString(message, "roomId");
+                }
+                int reqRole = extractJsonInt(message, "role", 0);
+                String name = extractJsonString(message, "name");
+                assignSessionToRoom(session, roomId, reqRole, name);
+                broadcastToRoom(SESSION_ROOMS.get(session.getId()), message, session);
+            }
+            case "ranked_result", "match_result" -> handleRankedResult(session, message);
+            default -> broadcastToRoom(SESSION_ROOMS.get(session.getId()), message, session);
         }
-    }
-
-    private static Integer extractIntField(String json, String fieldName) {
-        Matcher m = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*(-?\\d+)").matcher(json);
-        if (m.find()) {
-            try {
-                return Integer.parseInt(m.group(1));
-            } catch (NumberFormatException ignored) {}
-        }
-        return null;
-    }
-
-    private static String extractStringField(String json, String fieldName) {
-        Matcher m = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
-        if (m.find()) {
-            return m.group(1);
-        }
-        return null;
     }
 
     @OnClose
     public void onClose(Session session) {
-        if (session == null) return;
-
-        Room room = getRoom(session);
-        if (room == null) return;
-
-        Integer leftRole = room.players.remove(session);
-        session.getUserProperties().remove("roomId");
-
-        if (leftRole != null) {
-            broadcast(room, "{\"type\":\"leave\",\"role\":" + leftRole + "}");
-            broadcastRoom(room);
-        }
-        cleanupRoomIfEmpty(room);
+        cleanupSession(session.getId());
     }
 
     @OnError
-    public void onError(Session session, Throwable error) {
+    public void onError(Session session, Throwable throwable) {
+        if (throwable != null) {
+            throwable.printStackTrace();
+        }
         if (session != null) {
-            onClose(session);
+            cleanupSession(session.getId());
         }
     }
 
-    private Room getRoom(Session session) {
-        Object roomIdObj = session.getUserProperties().get("roomId");
-        if (roomIdObj instanceof String roomId) {
-            return rooms.get(roomId);
-        }
-        return null;
-    }
+    private void assignSessionToRoom(Session session, String rawRoomId, int requestedRole, String requestedName) {
+        String roomId = (rawRoomId != null && !rawRoomId.isBlank())
+                ? rawRoomId.trim()
+                : SESSION_ROOMS.getOrDefault(session.getId(), "lobby");
 
-    private void cleanupRoomIfEmpty(Room room) {
-        synchronized (room) {
-            if (room.players.isEmpty()) {
-                room.closed = true;
-                rooms.remove(room.id, room);
+        String prevRoom = SESSION_ROOMS.put(session.getId(), roomId);
+        if (prevRoom != null && !prevRoom.equals(roomId)) {
+            broadcastRoomRoster(prevRoom);
+        }
+
+        int maxCap = RANKED_ROOM_ID.equals(roomId) ? 20 : ("lobby".equals(roomId) ? 30 : 4);
+        Integer existingRole = SESSION_ROLES.get(session.getId());
+        int role = (existingRole != null && existingRole > 0) ? existingRole : 0;
+
+        if (role <= 0) {
+            if (requestedRole >= 1 && requestedRole <= maxCap && !isRoleInUse(roomId, requestedRole, session.getId())) {
+                role = requestedRole;
+            } else {
+                role = findNextAvailableRole(roomId, maxCap);
             }
         }
+
+        if (role <= 0) {
+            sendText(session, "{\"type\":\"full\"}");
+            return;
+        }
+
+        SESSION_ROLES.put(session.getId(), role);
+
+        String loggedInUser = SESSION_USERS.get(session.getId());
+        String effectiveName = (loggedInUser != null && !loggedInUser.isBlank())
+                ? loggedInUser
+                : ((requestedName != null && !requestedName.isBlank()) ? requestedName.trim() : ("Player" + role));
+
+        sendText(session, "{\"type\":\"role\",\"role\":" + role + "}");
+        sendText(session, "{\"type\":\"joined\",\"roomId\":\"" + escapeJson(roomId) + "\","
+                + "\"role\":" + role + ","
+                + "\"playerName\":\"" + escapeJson(effectiveName) + "\","
+                + "\"authenticated\":" + (loggedInUser != null) + "}");
+
+        broadcastRoomRoster(roomId);
     }
 
-    private void broadcastRoom(Room room) {
-        broadcast(room, room.buildRoomJson());
-    }
-
-    private void broadcast(Room room, String message) {
-        for (Session session : room.players.keySet()) {
-            if (session != null && session.isOpen()) {
-                safeSend(session, message);
+    private boolean isRoleInUse(String roomId, int role, String ignoreSessionId) {
+        for (Map.Entry<String, String> entry : SESSION_ROOMS.entrySet()) {
+            String sid = entry.getKey();
+            if (sid.equals(ignoreSessionId)) continue;
+            if (roomId.equals(entry.getValue())) {
+                Integer r = SESSION_ROLES.get(sid);
+                if (r != null && r == role) return true;
             }
+        }
+        return false;
+    }
+
+    private int findNextAvailableRole(String roomId, int maxCap) {
+        for (int r = 1; r <= maxCap; r++) {
+            if (!isRoleInUse(roomId, r, null)) {
+                return r;
+            }
+        }
+        AtomicInteger seq = ROOM_ROLE_SEQ.computeIfAbsent(roomId, k -> new AtomicInteger(0));
+        int next = seq.incrementAndGet();
+        return (next >= 1 && next <= maxCap) ? next : 0;
+    }
+
+    private void broadcastRoomRoster(String roomId) {
+        if (roomId == null) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"type\":\"room\",\"roles\":[");
+        boolean first = true;
+        for (Map.Entry<String, String> entry : SESSION_ROOMS.entrySet()) {
+            String sid = entry.getKey();
+            if (!roomId.equals(entry.getValue())) continue;
+            Session s = SESSIONS.get(sid);
+            if (s == null || !s.isOpen()) continue;
+            Integer r = SESSION_ROLES.get(sid);
+            if (r == null || r <= 0) continue;
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(r);
+        }
+        sb.append("]}");
+        broadcastToRoom(roomId, sb.toString(), null);
+    }
+
+    private void cleanupSession(String sessionId) {
+        String roomId = SESSION_ROOMS.remove(sessionId);
+        Integer leftRole = SESSION_ROLES.remove(sessionId);
+        SESSIONS.remove(sessionId);
+        SESSION_USERS.remove(sessionId);
+
+        if (roomId != null) {
+            if (leftRole != null && leftRole > 0) {
+                broadcastToRoom(roomId, "{\"type\":\"leave\",\"role\":" + leftRole + "}", null);
+            }
+            broadcastRoomRoster(roomId);
         }
     }
 
-    private void safeSend(Session session, String message) {
-        if (session == null || !session.isOpen()) return;
-        synchronized (session) {
+    private void handleRankedResult(Session senderSession, String rawPayload) {
+        String roomId = SESSION_ROOMS.get(senderSession.getId());
+        if (roomId == null || roomId.isBlank()) {
+            roomId = extractJsonString(rawPayload, "roomId");
+        }
+        if (!RANKED_ROOM_ID.equals(roomId)) {
+            return;
+        }
+
+        int winnerRole = extractJsonInt(rawPayload, "winnerRole", 0);
+        if (winnerRole <= 0) {
+            winnerRole = extractJsonInt(rawPayload, "winner", 0);
+        }
+        int loserRole = extractJsonInt(rawPayload, "loserRole", 0);
+        if (loserRole <= 0 && winnerRole > 0) {
+            loserRole = (winnerRole == 1) ? 2 : 1;
+        }
+        if (winnerRole <= 0 || loserRole <= 0 || winnerRole == loserRole) {
+            return;
+        }
+
+        String matchIdToken = extractJsonString(rawPayload, "matchId");
+        String dedupKey = (matchIdToken != null && !matchIdToken.isBlank())
+                ? roomId + ":" + matchIdToken
+                : roomId + ":" + senderSession.getId() + ":" + winnerRole + ":" + loserRole;
+        if (!PROCESSED_MATCHES.add(dedupKey)) {
+            return;
+        }
+
+        PlayerIdentity winnerId = resolveIdentityForRole(roomId, winnerRole, rawPayload, true);
+        PlayerIdentity loserId = resolveIdentityForRole(roomId, loserRole, rawPayload, false);
+
+        try (Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
+            conn.setAutoCommit(false);
             try {
-                session.getBasicRemote().sendText(message);
-            } catch (Exception ignored) {}
+                PlayerRatingRow winnerRow = fetchOrCreatePlayer(conn, winnerId);
+                PlayerRatingRow loserRow = fetchOrCreatePlayer(conn, loserId);
+
+                double expectedWin = 1.0 / (1.0 + Math.pow(10.0, (loserRow.rating - winnerRow.rating) / 400.0));
+                int winnerDelta = Math.max(6, (int) Math.round(K_FACTOR * (1.0 - expectedWin)));
+                int loserDelta = -Math.max(6, (int) Math.round(K_FACTOR * expectedWin));
+
+                int newWinnerRating = winnerRow.rating + winnerDelta;
+                int newWinnerPeak = Math.max(winnerRow.peakRating, newWinnerRating);
+                int newWinnerWins = winnerRow.wins + 1;
+
+                int newLoserRating = Math.max(100, loserRow.rating + loserDelta);
+                int newLoserLosses = loserRow.losses + 1;
+
+                updateWinnerStats(conn, winnerId, newWinnerRating, newWinnerPeak, newWinnerWins);
+                updateLoserStats(conn, loserId, newLoserRating, newLoserLosses);
+                insertMatchHistory(conn, roomId, winnerRole, winnerId, winnerDelta, rawPayload);
+
+                conn.commit();
+
+                String resultMsg = "{\"type\":\"ranked_updated\","
+                        + "\"roomId\":\"" + escapeJson(roomId) + "\","
+                        + "\"winnerRole\":" + winnerRole + ","
+                        + "\"loserRole\":" + loserRole + ","
+                        + "\"winnerName\":\"" + escapeJson(winnerId.playerName) + "\","
+                        + "\"winnerRating\":" + newWinnerRating + ","
+                        + "\"winnerPeakRating\":" + newWinnerPeak + ","
+                        + "\"winnerWins\":" + newWinnerWins + ","
+                        + "\"winnerLosses\":" + winnerRow.losses + ","
+                        + "\"winnerDelta\":" + winnerDelta + ","
+                        + "\"loserName\":\"" + escapeJson(loserId.playerName) + "\","
+                        + "\"loserRating\":" + newLoserRating + ","
+                        + "\"loserPeakRating\":" + loserRow.peakRating + ","
+                        + "\"loserWins\":" + loserRow.wins + ","
+                        + "\"loserLosses\":" + newLoserLosses + ","
+                        + "\"loserDelta\":" + loserDelta + "}";
+                broadcastToRoom(roomId, resultMsg, null);
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            } finally {
+                conn.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            PROCESSED_MATCHES.remove(dedupKey);
+            e.printStackTrace();
         }
     }
 
-    private String extractRoomId(Session session) {
-        Map<String, List<String>> params = session.getRequestParameterMap();
-        if (params == null) return DEFAULT_ROOM;
-        List<String> values = params.get("room");
-        if (values == null || values.isEmpty()) return DEFAULT_ROOM;
-
-        String raw = values.get(0);
-        if (raw == null) return DEFAULT_ROOM;
-
-        String trimmed = raw.trim();
-        if (trimmed.isEmpty()) return DEFAULT_ROOM;
-
-        if (trimmed.length() > MAX_ROOM_ID_LENGTH) {
-            trimmed = trimmed.substring(0, MAX_ROOM_ID_LENGTH);
+    private PlayerIdentity resolveIdentityForRole(String roomId, int targetRole, String payload, boolean isWinner) {
+        for (Map.Entry<String, String> entry : SESSION_ROOMS.entrySet()) {
+            String sid = entry.getKey();
+            if (roomId.equals(entry.getValue())) {
+                Integer role = SESSION_ROLES.get(sid);
+                if (role != null && role == targetRole) {
+                    String loggedInUser = SESSION_USERS.get(sid);
+                    if (loggedInUser != null && !loggedInUser.isBlank()) {
+                        String cleanUser = loggedInUser.trim();
+                        return new PlayerIdentity("user:" + cleanUser, cleanUser);
+                    }
+                }
+            }
         }
-        return trimmed;
+
+        String fromPayload = isWinner
+                ? extractJsonString(payload, "winnerName")
+                : extractJsonString(payload, "loserName");
+        if (fromPayload != null && !fromPayload.isBlank()
+                && !fromPayload.trim().matches("Player\\d+")) {
+            String cleanName = fromPayload.trim();
+            return new PlayerIdentity("user:" + cleanName, cleanName);
+        }
+
+        return new PlayerIdentity("guest:" + targetRole, "Guest_" + targetRole);
+    }
+
+    private PlayerRatingRow fetchOrCreatePlayer(Connection conn, PlayerIdentity identity) throws SQLException {
+        String selectSql = "SELECT rating, peak_rating, wins, losses FROM ranked_players WHERE player_key = ?";
+        try (PreparedStatement ps = conn.prepareStatement(selectSql)) {
+            ps.setString(1, identity.playerKey);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return new PlayerRatingRow(
+                            rs.getInt("rating"),
+                            rs.getInt("peak_rating"),
+                            rs.getInt("wins"),
+                            rs.getInt("losses")
+                    );
+                }
+            }
+        }
+
+        String insertSql = "INSERT INTO ranked_players (player_key, player_name, rating, peak_rating, wins, losses, updated_at) "
+                + "VALUES (?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP)";
+        try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
+            ps.setString(1, identity.playerKey);
+            ps.setString(2, identity.playerName);
+            ps.setInt(3, DEFAULT_RATING);
+            ps.setInt(4, DEFAULT_RATING);
+            ps.executeUpdate();
+        }
+        return new PlayerRatingRow(DEFAULT_RATING, DEFAULT_RATING, 0, 0);
+    }
+
+    private void updateWinnerStats(Connection conn, PlayerIdentity winner, int newRating, int newPeak, int newWins) throws SQLException {
+        String sql = "UPDATE ranked_players "
+                + "SET player_name = ?, rating = ?, peak_rating = ?, wins = ?, updated_at = CURRENT_TIMESTAMP "
+                + "WHERE player_key = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, winner.playerName);
+            ps.setInt(2, newRating);
+            ps.setInt(3, newPeak);
+            ps.setInt(4, newWins);
+            ps.setString(5, winner.playerKey);
+            ps.executeUpdate();
+        }
+    }
+
+    private void updateLoserStats(Connection conn, PlayerIdentity loser, int newRating, int newLosses) throws SQLException {
+        String sql = "UPDATE ranked_players "
+                + "SET player_name = ?, rating = ?, losses = ?, updated_at = CURRENT_TIMESTAMP "
+                + "WHERE player_key = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, loser.playerName);
+            ps.setInt(2, newRating);
+            ps.setInt(3, newLosses);
+            ps.setString(4, loser.playerKey);
+            ps.executeUpdate();
+        }
+    }
+
+    private void insertMatchHistory(Connection conn, String roomId, int winnerRole,
+                                    PlayerIdentity winner, int winnerDelta, String rawPayload) throws SQLException {
+        String sql = "INSERT INTO ranked_matches (room_id, winner_role, winner_key, winner_name, winner_delta, raw_payload, played_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, roomId);
+            ps.setInt(2, winnerRole);
+            ps.setString(3, winner.playerKey);
+            ps.setString(4, winner.playerName);
+            ps.setInt(5, winnerDelta);
+            ps.setString(6, rawPayload);
+            ps.executeUpdate();
+        }
+    }
+
+    private void broadcastToRoom(String roomId, String message, Session excludeSession) {
+        if (roomId == null) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : SESSION_ROOMS.entrySet()) {
+            String sid = entry.getKey();
+            if (!roomId.equals(entry.getValue())) {
+                continue;
+            }
+            if (excludeSession != null && sid.equals(excludeSession.getId())) {
+                continue;
+            }
+            Session target = SESSIONS.get(sid);
+            if (target != null && target.isOpen()) {
+                sendText(target, message);
+            }
+        }
+    }
+
+    private void sendText(Session session, String text) {
+        if (session == null || !session.isOpen()) {
+            return;
+        }
+        try {
+            session.getBasicRemote().sendText(text);
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private static String extractJsonString(String json, String key) {
+        String target = "\"" + key + "\"";
+        int idx = json.indexOf(target);
+        if (idx < 0) return null;
+        int colon = json.indexOf(':', idx + target.length());
+        if (colon < 0) return null;
+        int startQuote = json.indexOf('"', colon + 1);
+        if (startQuote < 0) return null;
+        int endQuote = json.indexOf('"', startQuote + 1);
+        if (endQuote < 0) return null;
+        return json.substring(startQuote + 1, endQuote);
+    }
+
+    private static int extractJsonInt(String json, String key, int defaultValue) {
+        String target = "\"" + key + "\"";
+        int idx = json.indexOf(target);
+        if (idx < 0) return defaultValue;
+        int colon = json.indexOf(':', idx + target.length());
+        if (colon < 0) return defaultValue;
+        int i = colon + 1;
+        while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
+        int start = i;
+        if (i < json.length() && (json.charAt(i) == '-' || json.charAt(i) == '+')) i++;
+        while (i < json.length() && Character.isDigit(json.charAt(i))) i++;
+        if (start == i) return defaultValue;
+        try {
+            return Integer.parseInt(json.substring(start, i));
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
     }
 
     private static String escapeJson(String value) {
@@ -381,4 +509,7 @@ public class SmashSocket {
         }
         return sb.toString();
     }
+
+    private record PlayerIdentity(String playerKey, String playerName) {}
+    private record PlayerRatingRow(int rating, int peakRating, int wins, int losses) {}
 }
