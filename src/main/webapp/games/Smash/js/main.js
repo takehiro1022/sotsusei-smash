@@ -407,7 +407,6 @@ if (typeof sendHitFromActorToTarget !== "function") {
 
     const dir = hitDir >= 0 ? 1 : -1;
     if ((basePower || 0) > 0) {
-      // 被弾時はスマッシュ溜めを解除して吹っ飛びを優先
       target.smashCharging = false;
       target.smashPendingStop = false;
       target.smashChargeRatio = 0;
@@ -2736,6 +2735,10 @@ function updateLocalPlayer(me, dtScale, nowMs) {
 
   if (me.stun <= 0 && !me.shielding && !me.smashCharging && !me.smashPendingStop) {
     const moveAcc = typeof getSmashLikeMoveAcc === "function" ? getSmashLikeMoveAcc(me, spec) : 1.1;
+    const inputDir = (leftDown && !rightDown) ? -1 : ((rightDown && !leftDown) ? 1 : 0);
+    if (inputDir !== 0 && typeof applyTurnaroundFriction === "function") {
+      applyTurnaroundFriction(me, inputDir, dtScale);
+    }
     if (leftDown && !rightDown) {
       me.vx -= moveAcc * dtScale;
       me.facing = -1;
