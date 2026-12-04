@@ -93,6 +93,7 @@ public class SmashSocket {
 
     @OnOpen
     public void onOpen(Session session, EndpointConfig config) {
+        session.setMaxIdleTimeout(0);
         SESSIONS.put(session.getId(), session);
         Object userObj = config.getUserProperties().get(SessionConfigurator.PROP_USERNAME);
         if (userObj != null && !userObj.toString().isBlank()) {
@@ -126,6 +127,9 @@ public class SmashSocket {
         int senderRole = roleObj != null ? roleObj : 0;
 
         switch (type) {
+            case "ping" -> {
+                // Keep-alive用（ブロードキャスト不要）
+            }
             case "join" -> {
                 String targetRoom = extractJsonString(message, "roomId");
                 if (targetRoom == null || targetRoom.isBlank()) {
@@ -841,10 +845,15 @@ public class SmashSocket {
         if (session == null || !session.isOpen()) {
             return;
         }
-        try {
-            session.getBasicRemote().sendText(text);
-        } catch (IOException e) {
-            e.printStackTrace();
+        synchronized (session) {
+            if (!session.isOpen()) {
+                return;
+            }
+            try {
+                session.getBasicRemote().sendText(text);
+            } catch (IOException | IllegalStateException e) {
+                cleanupSession(session.getId());
+            }
         }
     }
 
