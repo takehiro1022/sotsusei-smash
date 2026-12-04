@@ -105,6 +105,11 @@ function getSmashLikeMaxSpeed() {
 
 function applySmashChargeMovementLock(entity, dtScale = 1) {
   if (!entity || !entity.smashCharging) return;
+  if ((entity.knockbackLockFrames || 0) > 0) {
+    entity.smashCharging = false;
+    entity.smashPendingStop = false;
+    return;
+  }
   entity.vx = 0;
   if (entity.vy < 0) {
     entity.vy = 0;
@@ -308,7 +313,7 @@ function triggerBurnout(entity) {
   entity.shieldHp = 0;
   entity.burnedOut = true;
   entity.frozen = false;
-  entity.stun = 180; // ガードゲージ0の時のみ3秒ガードブレイクスタン
+  entity.stun = 180;
   entity.vy = -5.5;
   entity.vx = 0;
 }
@@ -404,13 +409,15 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
     }
     if (pierceGuard) targetEntity.shielding = false;
     targetEntity.percent += (dmg || 8);
-    const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
-    const power = basePower || 12.5;
-    targetEntity.vx = (dir || 1) * power * kbScale;
-    targetEntity.vy = -power * (upAngleMult || 0.55) * kbScale;
-    targetEntity.shielding = false;
     targetEntity.smashCharging = false;
     targetEntity.smashPendingStop = false;
+    targetEntity.smashChargeRatio = 0;
+    targetEntity.knockbackLockFrames = 10;
+    const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
+    const power = basePower || 12.5;
+    targetEntity.vx = (dir || 1) * power * 1.2 * kbScale;
+    targetEntity.vy = -power * Math.min(0.32, (upAngleMult || 0.55) * 0.45) * kbScale;
+    targetEntity.onGround = false;
     return;
   }
 
@@ -428,11 +435,20 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
 
   targetEntity.percent += dmg;
   if (basePower > 0) {
+    targetEntity.smashCharging = false;
+    targetEntity.smashPendingStop = false;
+    targetEntity.smashChargeRatio = 0;
+    targetEntity.knockbackLockFrames = 10;
     const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
-    const horizMult = wasSmash ? 1.25 : 1.0;
-    const vertMult = wasSmash ? (upAngleMult * 0.25) : upAngleMult;
-    targetEntity.vx = dir * basePower * horizMult * kbScale;
-    targetEntity.vy = -basePower * vertMult * kbScale;
+    const isHorizontal = hitMeta.isHorizontal !== false;
+    if (isHorizontal) {
+      targetEntity.vx = (dir || 1) * basePower * (wasSmash ? 1.35 : 1.15) * kbScale;
+      targetEntity.vy = -basePower * Math.min(0.32, (upAngleMult || 0.62) * 0.45) * kbScale;
+    } else {
+      targetEntity.vx = (dir || 1) * basePower * 0.55 * kbScale;
+      targetEntity.vy = -basePower * (upAngleMult || 0.62) * kbScale;
+    }
+    targetEntity.onGround = false;
   }
 }
 
@@ -474,11 +490,20 @@ function applyDamageToMe(me, spec, dmg, basePower, dir, upAngleMult = 0.62, pier
 
   me.percent += dmg;
   if (basePower > 0) {
+    me.smashCharging = false;
+    me.smashPendingStop = false;
+    me.smashChargeRatio = 0;
+    me.knockbackLockFrames = 10;
     const kbScale = ((1 + me.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
-    const horizMult = wasSmash ? 1.25 : 1.0;
-    const vertMult = wasSmash ? (upAngleMult * 0.25) : upAngleMult;
-    me.vx = dir * basePower * horizMult * kbScale;
-    me.vy = -basePower * vertMult * kbScale;
+    const isHorizontal = hitMeta.isHorizontal !== false;
+    if (isHorizontal) {
+      me.vx = (dir || 1) * basePower * (wasSmash ? 1.35 : 1.15) * kbScale;
+      me.vy = -basePower * Math.min(0.32, (upAngleMult || 0.62) * 0.45) * kbScale;
+    } else {
+      me.vx = (dir || 1) * basePower * 0.55 * kbScale;
+      me.vy = -basePower * (upAngleMult || 0.62) * kbScale;
+    }
+    me.onGround = false;
   }
   if (typeof sendMyState === "function") sendMyState(me, true);
 }
@@ -508,8 +533,8 @@ function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, u
     const kbScale = ((1 + cl.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
     const power = basePower || 12.5;
     cl.percent += (dmg || 8);
-    cl.vx = (dir || 1) * power * kbScale;
-    cl.vy = -power * (upAngleMult || 0.55) * kbScale;
+    cl.vx = (dir || 1) * power * 1.2 * kbScale;
+    cl.vy = -power * Math.min(0.32, (upAngleMult || 0.55) * 0.45) * kbScale;
   } else if (effect === "burn") {
     cl.percent += 15;
   } else {
@@ -517,8 +542,8 @@ function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, u
     if (basePower > 0) {
       const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[cl.charKey]) ? CHAR_SPECS[cl.charKey] : { weight: 1.0 };
       const kbScale = ((1 + cl.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
-      cl.vx = dir * basePower * kbScale;
-      cl.vy = -basePower * upAngleMult * kbScale;
+      cl.vx = dir * basePower * 1.15 * kbScale;
+      cl.vy = -basePower * Math.min(0.32, (upAngleMult || 0.62) * 0.45) * kbScale;
     }
   }
 
