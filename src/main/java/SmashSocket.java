@@ -61,6 +61,8 @@ public class SmashSocket {
     private static final Map<String, String> SESSION_USERS = new ConcurrentHashMap<>();
     // レート戦待機キュー: role -> QueueEntry
     private static final Map<Integer, RankedQueueEntry> RANKED_QUEUE = new ConcurrentHashMap<>();
+    // 現在進行中のレート戦マッチ: role -> ActiveRankedMatch
+    private static final Map<Integer, ActiveRankedMatch> ACTIVE_RANKED_MATCHES = new ConcurrentHashMap<>();
     // 同一マッチの二重保存防止キー
     private static final Set<String> PROCESSED_MATCHES = ConcurrentHashMap.newKeySet();
     // ルームごとの採番カウンタ
@@ -136,6 +138,16 @@ public class SmashSocket {
                 broadcastToRoom(roomId, message, session);
             }
             case "ranked_queue" -> handleRankedQueueMessage(session, message);
+            case "gameover" -> {
+                String roomId = SESSION_ROOMS.get(session.getId());
+                if (RANKED_ROOM_ID.equals(roomId)) {
+                    Integer role = SESSION_ROLES.get(session.getId());
+                    if (role != null) {
+                        clearActiveMatchForRole(role);
+                    }
+                }
+                broadcastToRoom(roomId, message, session);
+            }
             case "ranked_result", "match_result" -> handleRankedResult(session, message);
             default -> broadcastToRoom(SESSION_ROOMS.get(session.getId()), message, session);
         }
@@ -207,7 +219,7 @@ public class SmashSocket {
         for (RankedQueueEntry entry : RANKED_QUEUE.values()) {
             Session s = SESSIONS.get(entry.sessionId);
             String r = SESSION_ROOMS.get(entry.sessionId);
-            if (s != null && s.isOpen() && RANKED_ROOM_ID.equals(r)) {
+            if (s != null && s.isOpen() && RANKED_ROOM_ID.equals(r) && !ACTIVE_RANKED_MATCHES.containsKey(entry.role)) {
                 waiting.add(entry);
             } else {
                 RANKED_QUEUE.remove(entry.role);
@@ -243,14 +255,31 @@ public class SmashSocket {
         RANKED_QUEUE.remove(bestSecond.role);
 
         int idx = MATCH_SEQ.getAndIncrement();
+        String matchId = "ranked-" + idx + "-" + System.currentTimeMillis();
         String stageKey = RANKED_STAGES.get(Math.floorMod(idx, RANKED_STAGES.size()));
 
-        String matchedMsg = "{\"type\":\"ranked_matched\",\"pair\":{"
+        ActiveRankedMatch activeMatch = new ActiveRankedMatch(
+                matchId, first.role, bestSecond.role, stageKey, System.currentTimeMillis()
+        );
+        ACTIVE_RANKED_MATCHES.put(first.role, activeMatch);
+        ACTIVE_RANKED_MATCHES.put(bestSecond.role, activeMatch);
+
+        String matchedMsg = "{\"type\":\"ranked_matched\","
+                + "\"matchId\":\"" + escapeJson(matchId) + "\","
+                + "\"pair\":{"
                 + "\"a\":" + first.role + ","
                 + "\"b\":" + bestSecond.role + ","
                 + "\"stageKey\":\"" + escapeJson(stageKey) + "\""
                 + "}}";
         broadcastToRoom(RANKED_ROOM_ID, matchedMsg, null);
+    }
+
+    private void clearActiveMatchForRole(int role) {
+        ActiveRankedMatch match = ACTIVE_RANKED_MATCHES.remove(role);
+        if (match != null) {
+            ACTIVE_RANKED_MATCHES.remove(match.roleA);
+            ACTIVE_RANKED_MATCHES.remove(match.roleB);
+        }
     }
 
     private void assignSessionToRoom(Session session, String rawRoomId, int requestedRole, String requestedName) {
@@ -266,6 +295,9 @@ public class SmashSocket {
                 broadcastToRoom(prevRoom,
                         "{\"type\":\"ranked_queue\",\"active\":false,\"entry\":{\"role\":" + existingRole + "}}",
                         null);
+            }
+            if (existingRole != null && existingRole > 0) {
+                clearActiveMatchForRole(existingRole);
             }
             SESSION_ROOMS.put(session.getId(), roomId);
             broadcastRoomRoster(prevRoom);
@@ -363,6 +395,23 @@ public class SmashSocket {
                     null);
         }
 
+        if (leftRole != null && leftRole > 0 && RANKED_ROOM_ID.equals(roomId)) {
+            ActiveRankedMatch match = ACTIVE_RANKED_MATCHES.get(leftRole);
+            if (match != null) {
+                int opponentRole = (match.roleA == leftRole) ? match.roleB : match.roleA;
+                clearActiveMatchForRole(leftRole);
+                if (opponentRole > 0) {
+                    String forfeitMsg = "{\"type\":\"gameover\",\"info\":{"
+                            + "\"type\":\"player\","
+                            + "\"winnerRole\":" + opponentRole + ","
+                            + "\"loserRole\":" + leftRole + ","
+                            + "\"reason\":\"opponent_disconnected\""
+                            + "}}";
+                    broadcastToRoom(RANKED_ROOM_ID, forfeitMsg, null);
+                }
+            }
+        }
+
         if (roomId != null) {
             if (leftRole != null && leftRole > 0) {
                 broadcastToRoom(roomId, "{\"type\":\"leave\",\"role\":" + leftRole + "}", null);
@@ -395,7 +444,14 @@ public class SmashSocket {
             return;
         }
 
+        ActiveRankedMatch activeMatch = ACTIVE_RANKED_MATCHES.get(winnerRole);
         String matchIdToken = extractJsonString(rawPayload, "matchId");
+        if ((matchIdToken == null || matchIdToken.isBlank()) && activeMatch != null) {
+            matchIdToken = activeMatch.matchId;
+        }
+        clearActiveMatchForRole(winnerRole);
+        clearActiveMatchForRole(loserRole);
+
         String dedupKey = (matchIdToken != null && !matchIdToken.isBlank())
                 ? roomId + ":" + matchIdToken
                 : roomId + ":" + senderSession.getId() + ":" + winnerRole + ":" + loserRole;
@@ -671,6 +727,14 @@ public class SmashSocket {
             int rating,
             String title,
             long queuedAtMs
+    ) {}
+
+    private record ActiveRankedMatch(
+            String matchId,
+            int roleA,
+            int roleB,
+            String stageKey,
+            long startedAtMs
     ) {}
 
     private record PlayerIdentity(String playerKey, String playerName) {}
