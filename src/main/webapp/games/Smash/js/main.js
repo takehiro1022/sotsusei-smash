@@ -388,8 +388,12 @@ if (typeof sendHitFromActorToTarget !== "function") {
     if (effect === "freeze") {
       target.frozen = true;
       target.stun = Math.max(target.stun || 0, 55);
+      target.smashCharging = false;
+      target.smashPendingStop = false;
     } else if (effect === "trap_stun_2s") {
       target.stun = Math.max(target.stun || 0, 120);
+      target.smashCharging = false;
+      target.smashPendingStop = false;
     } else if (effect === "burn") {
       burnDebuffs.push({
         targetRole,
@@ -398,15 +402,28 @@ if (typeof sendHitFromActorToTarget !== "function") {
         tickTimer: 0
       });
     } else if ((basePower || 0) > 0) {
-      target.stun = Math.max(target.stun || 0, 12);
+      target.stun = Math.max(target.stun || 0, 14);
     }
 
-    const scale = 1 + (target.percent || 0) / 75;
-    const power = (basePower || 0) * scale * 0.65;
     const dir = hitDir >= 0 ? 1 : -1;
-    if (power > 0) {
-      target.vx = dir * power;
-      target.vy = -Math.max(3.5, power * (upAngleMult || 0.65));
+    if ((basePower || 0) > 0) {
+      // 被弾時はスマッシュ溜めを解除して吹っ飛びを優先
+      target.smashCharging = false;
+      target.smashPendingStop = false;
+      target.smashChargeRatio = 0;
+      target.knockbackLockFrames = 10;
+
+      const scale = 1 + (target.percent || 0) / 65;
+      const power = (basePower || 0) * scale * 0.9;
+      const isHorizontal = meta.isHorizontal !== false;
+
+      if (isHorizontal) {
+        target.vx = dir * Math.max(7.5, power * 1.25);
+        target.vy = -Math.max(1.8, Math.min(7.5, power * 0.25));
+      } else {
+        target.vx = dir * Math.max(3.5, power * 0.5);
+        target.vy = -Math.max(4.5, power * (upAngleMult || 0.75));
+      }
       target.onGround = false;
     }
 
@@ -1121,12 +1138,9 @@ function handleServerSocketMessage(data) {
         }
         if (!wasSpec && phase === "playing" && (matchStartedAt <= 0 || performance.now() - matchStartedAt >= 1500)) {
           if (isRankedRoom() && typeof activeRankedPair !== "undefined" && activeRankedPair && !gameOverSent) {
-            const a = Number(activeRankedPair.a);
-            const b = Number(activeRankedPair.b);
-            const iAmInMatch = myRole === a || myRole === b;
-            const opponentLeft = (myRole === a && leftRole === b) || (myRole === b && leftRole === a);
-            if (iAmInMatch && opponentLeft) {
-              broadcastGameOver({ type: "player", winnerRole: myRole, loserRole: leftRole, reason: "opponent_left" });
+            const pairRoles = [Number(activeRankedPair.a), Number(activeRankedPair.b)].filter(Boolean);
+            if (pairRoles.includes(myRole) && pairRoles.includes(leftRole)) {
+              broadcastGameOver({ type: "player", winnerRole: myRole, reason: "opponent_left" });
             }
           } else {
             checkMatchEndCondition();
@@ -1283,19 +1297,34 @@ function handleServerSocketMessage(data) {
             if (data.effect === "freeze") {
               me.frozen = true;
               me.stun = Math.max(me.stun || 0, 55);
+              me.smashCharging = false;
+              me.smashPendingStop = false;
             } else if (data.effect === "trap_stun_2s") {
               me.stun = Math.max(me.stun || 0, 120);
+              me.smashCharging = false;
+              me.smashPendingStop = false;
             } else if (data.effect === "burn") {
               burnDebuffs.push({ targetRole: myRole, dmgPerTick: 4, ticksLeft: 3, tickTimer: 0 });
             } else if ((data.basePower || 0) > 0) {
-              me.stun = Math.max(me.stun || 0, 12);
+              me.stun = Math.max(me.stun || 0, 14);
             }
-            const scale = 1 + (me.percent || 0) / 75;
-            const power = (data.basePower || 0) * scale * 0.65;
             const dir = (data.hitDir || 1) >= 0 ? 1 : -1;
-            if (power > 0) {
-              me.vx = dir * power;
-              me.vy = -Math.max(3.5, power * (data.upAngleMult || 0.65));
+            if ((data.basePower || 0) > 0) {
+              me.smashCharging = false;
+              me.smashPendingStop = false;
+              me.smashChargeRatio = 0;
+              me.knockbackLockFrames = 10;
+
+              const scale = 1 + (me.percent || 0) / 65;
+              const power = (data.basePower || 0) * scale * 0.9;
+              const isHorizontal = !(data.meta && data.meta.isHorizontal === false);
+              if (isHorizontal) {
+                me.vx = dir * Math.max(7.5, power * 1.25);
+                me.vy = -Math.max(1.8, Math.min(7.5, power * 0.25));
+              } else {
+                me.vx = dir * Math.max(3.5, power * 0.5);
+                me.vy = -Math.max(4.5, power * (data.upAngleMult || 0.75));
+              }
               me.onGround = false;
             }
             sendMyState(me, true);
@@ -1473,20 +1502,12 @@ if (typeof connectToPassphrase !== "function") {
 
     try {
       const wsUrl = buildSmashWsUrl(getServerRoomId());
-      if (ws) {
-        if (ws._pingTimer) clearInterval(ws._pingTimer);
-        if (ws.readyState <= WebSocket.OPEN) {
-          try { ws.close(); } catch (_) {}
-        }
+      if (ws && ws.readyState <= WebSocket.OPEN) {
+        try { ws.close(); } catch (_) {}
       }
       const nextWs = new WebSocket(wsUrl);
       nextWs.addEventListener("open", () => {
         sendHelloPacket();
-        nextWs._pingTimer = setInterval(() => {
-          if (nextWs.readyState === WebSocket.OPEN) {
-            try { nextWs.send('{"type":"ping"}'); } catch (_) {}
-          }
-        }, 15000);
       });
       nextWs.addEventListener("message", (ev) => {
         try {
@@ -1495,25 +1516,21 @@ if (typeof connectToPassphrase !== "function") {
         } catch (_) {}
       });
       nextWs.addEventListener("close", () => {
-        if (nextWs._pingTimer) clearInterval(nextWs._pingTimer);
         if (ws === nextWs) {
           myRole = 0;
           activeRoles = [];
           syncActivePlayersFromRoles();
           updatePassphraseUI();
           updateLoopUI();
-          if (hasEnteredLobby && loggedInUsername && !isPracticeMode) {
-            setTimeout(() => {
-              if (ws === nextWs && !isPracticeMode) {
-                connectToPassphrase(currentPassphrase, false);
-              }
-            }, 1500);
-          }
         }
       });
-      nextWs.addEventListener("error", () => {});
+      nextWs.addEventListener("error", () => {
+        // WebSocketサーバー未起動・未接続でもローカル画面遷移は維持する
+      });
       ws = nextWs;
-    } catch (_) {}
+    } catch (_) {
+      // WebSocket生成失敗時もUI切替は継続
+    }
 
     updatePassphraseUI();
     updateLoopUI();
@@ -1549,6 +1566,7 @@ function createPlayer(role, isBot = false) {
     percent: 0, stocks: typeof MAX_STOCK !== "undefined" ? MAX_STOCK : 3,
     atkTimer: 0, cooldown: 0, atkType: null, atkDir: "side", hasHit: false,
     smashCharging: false, smashChargeStart: 0, smashChargeRatio: 0, smashPendingStop: false,
+    knockbackLockFrames: 0,
     enhanceLevel: 0, enhanceCooldownUntil: 0, hammerCharge: 0, critReady: false, critActive: false,
     critStartedAt: 0, critLightHitsAfterExpiry: 0,
     guardianHits: 0, invincibleTimer: 0,
@@ -2206,19 +2224,6 @@ function checkMatchEndCondition() {
     return;
   }
 
-  if (isRankedRoom()) {
-    const pairRoles = getRankedMatchRoles();
-    if (pairRoles.length < 2) return;
-    const livePair = pairRoles.filter(r => {
-      const p = players[r];
-      return p && p.active && !p.spectator && (p.stocks || 0) > 0;
-    });
-    if (livePair.length === 1) {
-      broadcastGameOver({ type: "player", winnerRole: livePair[0] });
-    }
-    return;
-  }
-
   const participants = getParticipantRoles().filter(r => isCombatSlotRole(r) && !isRoleSpectating(r));
   if (participants.length < 2) {
     return;
@@ -2243,7 +2248,6 @@ function checkMatchEndCondition() {
 
 function broadcastGameOver(info) {
   if (gameOverSent) return;
-  if (isRankedRoom() && (isSpectator || isRoleSpectating(myRole))) return;
   gameOverSent = true;
   if (!isPracticeMode && ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(Object.assign({ type: "gameover", info }, info)));
@@ -2255,7 +2259,7 @@ function finishGame(info) {
   clearTimers();
   phase = "gameover";
   const finalInfo = Object.assign({}, info);
-  if (isRankedRoom() && !isPracticeMode && !isSpectator && !isRoleSpectating(myRole) && typeof applyRankedResultDelta === "function") {
+  if (isRankedRoom() && !isPracticeMode && typeof applyRankedResultDelta === "function") {
     const rr = applyRankedResultDelta(finalInfo);
     if (rr) finalInfo.rankedResult = rr;
   }
@@ -2654,6 +2658,7 @@ function updateLocalPlayer(me, dtScale, nowMs) {
   const prevX = me.x;
   const prevY = me.y;
 
+  if (me.knockbackLockFrames > 0) me.knockbackLockFrames = Math.max(0, me.knockbackLockFrames - dtScale);
   if (me.warpCooldownFrames > 0) me.warpCooldownFrames = Math.max(0, me.warpCooldownFrames - dtScale);
   if (me.hazardCooldownFrames > 0) me.hazardCooldownFrames = Math.max(0, me.hazardCooldownFrames - dtScale);
   if (me.invincibleTimer > 0) me.invincibleTimer = Math.max(0, me.invincibleTimer - dtScale);
@@ -2718,10 +2723,15 @@ function updateLocalPlayer(me, dtScale, nowMs) {
   }
 
   if (me.smashCharging) {
-    const maxChargeMs = typeof SMASH_MAX_CHARGE_MS !== "undefined" ? SMASH_MAX_CHARGE_MS : 1000;
-    const elapsed = Math.max(0, nowMs - (me.smashChargeStart || nowMs));
-    me.smashChargeRatio = Math.min(1, elapsed / maxChargeMs);
-    if (typeof applySmashChargeMovementLock === "function") applySmashChargeMovementLock(me, dtScale);
+    if ((me.knockbackLockFrames || 0) > 0) {
+      me.smashCharging = false;
+      me.smashPendingStop = false;
+    } else {
+      const maxChargeMs = typeof SMASH_MAX_CHARGE_MS !== "undefined" ? SMASH_MAX_CHARGE_MS : 1000;
+      const elapsed = Math.max(0, nowMs - (me.smashChargeStart || nowMs));
+      me.smashChargeRatio = Math.min(1, elapsed / maxChargeMs);
+      if (typeof applySmashChargeMovementLock === "function") applySmashChargeMovementLock(me, dtScale);
+    }
   }
 
   if (me.stun <= 0 && !me.shielding && !me.smashCharging && !me.smashPendingStop) {
@@ -2740,7 +2750,7 @@ function updateLocalPlayer(me, dtScale, nowMs) {
     me.vx *= Math.pow(friction, dtScale);
   }
 
-  if (me.smashCharging) {
+  if ((me.knockbackLockFrames || 0) <= 0 && me.smashCharging) {
     me.vx = 0;
   }
 
@@ -2762,7 +2772,7 @@ function updateLocalPlayer(me, dtScale, nowMs) {
     resolveStageCollisions(me, prevX, prevY, maxJumps, canDropPlatforms, dtScale);
   }
 
-  if (me.smashCharging) {
+  if ((me.knockbackLockFrames || 0) <= 0 && me.smashCharging) {
     me.vx = 0;
   }
 
@@ -2775,11 +2785,13 @@ function updateLocalPlayer(me, dtScale, nowMs) {
       const basePower = hb.isSmash
         ? (11.5 + (me.smashChargeRatio || 0) * 8.5)
         : (getEffectiveLightStats(me, spec).basePower * 1.25);
+      const isHorizontalAttack = !(!hb.isSmash && (hb.atkDir === "up" || hb.atkDir === "down"));
       const upMult = (!hb.isSmash && hb.atkDir === "up") ? 0.95 : (hb.isSmash ? 0.78 : 0.65);
       const hitMeta = {
         wasSmash: hb.isSmash,
         wasLight: !hb.isSmash,
-        pierceGuard: hb.isSmash && me.charKey === "hammer"
+        pierceGuard: hb.isSmash && me.charKey === "hammer",
+        isHorizontal: isHorizontalAttack
       };
       const originX = me.x + me.w * 0.5;
       const originY = me.y + me.h * 0.5;
