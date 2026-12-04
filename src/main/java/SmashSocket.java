@@ -6,6 +6,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,6 +47,7 @@ public class SmashSocket {
     private static final List<String> RANKED_STAGES = List.of("battlefield", "omega");
     private static final int DEFAULT_RATING = 1500;
     private static final int K_FACTOR = 32;
+    private static final int MAX_COMBAT_SLOTS = 4;
 
     private static final String DB_URL = resolveEnvOrDefault("PG_URL", "jdbc:postgresql://localhost:5432/smash_db");
     private static final String DB_USER = resolveEnvOrDefault("PG_USER", "postgres");
@@ -55,10 +57,12 @@ public class SmashSocket {
     private static final Map<String, Session> SESSIONS = new ConcurrentHashMap<>();
     // sessionId -> roomId
     private static final Map<String, String> SESSION_ROOMS = new ConcurrentHashMap<>();
-    // sessionId -> role (1..20)
+    // sessionId -> role (1..30)
     private static final Map<String, Integer> SESSION_ROLES = new ConcurrentHashMap<>();
     // sessionId -> loggedInUsername (null if guest)
     private static final Map<String, String> SESSION_USERS = new ConcurrentHashMap<>();
+    // roomId -> RoomState
+    private static final Map<String, RoomState> ROOM_STATES = new ConcurrentHashMap<>();
     // レート戦待機キュー: role -> QueueEntry
     private static final Map<Integer, RankedQueueEntry> RANKED_QUEUE = new ConcurrentHashMap<>();
     // 現在進行中のレート戦マッチ: role -> ActiveRankedMatch
@@ -81,6 +85,10 @@ public class SmashSocket {
     private static String resolveEnvOrDefault(String key, String defaultValue) {
         String value = System.getenv(key);
         return (value != null && !value.isBlank()) ? value.trim() : defaultValue;
+    }
+
+    private static RoomState getOrCreateRoomState(String roomId) {
+        return ROOM_STATES.computeIfAbsent(roomId, id -> new RoomState());
     }
 
     @OnOpen
@@ -113,18 +121,21 @@ public class SmashSocket {
             return;
         }
 
+        String roomId = SESSION_ROOMS.get(session.getId());
+        Integer roleObj = SESSION_ROLES.get(session.getId());
+        int senderRole = roleObj != null ? roleObj : 0;
+
         switch (type) {
             case "join" -> {
-                String roomId = extractJsonString(message, "roomId");
-                if (roomId == null || roomId.isBlank()) {
-                    roomId = extractJsonString(message, "room");
+                String targetRoom = extractJsonString(message, "roomId");
+                if (targetRoom == null || targetRoom.isBlank()) {
+                    targetRoom = extractJsonString(message, "room");
                 }
                 int reqRole = extractJsonInt(message, "role", 0);
                 String name = extractJsonString(message, "name");
-                assignSessionToRoom(session, roomId, reqRole, name);
+                assignSessionToRoom(session, targetRoom, reqRole, name);
             }
             case "hello" -> {
-                String roomId = SESSION_ROOMS.get(session.getId());
                 if (roomId == null || roomId.isBlank()) {
                     roomId = extractJsonString(message, "room");
                     if (roomId == null || roomId.isBlank()) {
@@ -136,21 +147,118 @@ public class SmashSocket {
                     roomId = SESSION_ROOMS.get(session.getId());
                 }
                 broadcastToRoom(roomId, message, session);
+                if (roomId != null && !"lobby".equals(roomId) && !RANKED_ROOM_ID.equals(roomId)) {
+                    sendRoomState(session, roomId);
+                }
+            }
+            case "stage" -> {
+                String stageKey = extractJsonString(message, "stageKey");
+                if (roomId != null && stageKey != null && !stageKey.isBlank()) {
+                    RoomState rs = getOrCreateRoomState(roomId);
+                    synchronized (rs) {
+                        rs.stageKey = stageKey.trim();
+                    }
+                    broadcastRoomState(roomId);
+                }
+            }
+            case "mode" -> {
+                String mode = extractJsonString(message, "mode");
+                if (roomId != null && mode != null && !mode.isBlank()) {
+                    RoomState rs = getOrCreateRoomState(roomId);
+                    synchronized (rs) {
+                        rs.mode = mode.trim();
+                    }
+                    broadcastRoomState(roomId);
+                }
+            }
+            case "ready_state" -> {
+                int r = extractJsonInt(message, "role", senderRole);
+                boolean ready = extractJsonBoolean(message, "ready", false);
+                if (roomId != null && r > 0) {
+                    RoomState rs = getOrCreateRoomState(roomId);
+                    synchronized (rs) {
+                        if (ready) rs.readyRoles.add(r);
+                        else rs.readyRoles.remove(r);
+                        checkAndAdvanceRoomPhase(roomId, rs);
+                    }
+                    broadcastRoomState(roomId);
+                }
+            }
+            case "loop_state" -> {
+                if (roomId != null) {
+                    RoomState rs = getOrCreateRoomState(roomId);
+                    String nextPhase = extractJsonString(message, "phase");
+                    String nextStage = extractJsonString(message, "stageKey");
+                    String nextMode = extractJsonString(message, "mode");
+                    synchronized (rs) {
+                        if (nextStage != null && !nextStage.isBlank()) rs.stageKey = nextStage.trim();
+                        if (nextMode != null && !nextMode.isBlank()) rs.mode = nextMode.trim();
+                        if (nextPhase != null && !nextPhase.isBlank()) {
+                            rs.phase = nextPhase.trim();
+                            if ("playing".equals(rs.phase)) {
+                                rs.matchFinished = false;
+                                rs.readyRoles.clear();
+                            } else if ("map_select".equals(rs.phase) || "char_select".equals(rs.phase)) {
+                                rs.matchFinished = false;
+                            }
+                        }
+                    }
+                    broadcastRoomState(roomId);
+                }
             }
             case "ranked_queue" -> handleRankedQueueMessage(session, message);
-            case "gameover" -> {
-                String roomId = SESSION_ROOMS.get(session.getId());
-                if (RANKED_ROOM_ID.equals(roomId)) {
-                    Integer role = SESSION_ROLES.get(session.getId());
-                    if (role != null) {
-                        clearActiveMatchForRole(role);
-                    }
-                }
-                broadcastToRoom(roomId, message, session);
-            }
+            case "gameover" -> handleGameOverMessage(session, roomId, senderRole, message);
             case "ranked_result", "match_result" -> handleRankedResult(session, message);
-            default -> broadcastToRoom(SESSION_ROOMS.get(session.getId()), message, session);
+            default -> broadcastToRoom(roomId, message, session);
         }
+    }
+
+    private void checkAndAdvanceRoomPhase(String roomId, RoomState rs) {
+        if (RANKED_ROOM_ID.equals(roomId) || "lobby".equals(roomId)) {
+            return;
+        }
+        List<Integer> combatParticipants = getActiveCombatRolesInRoom(roomId);
+        rs.readyRoles.retainAll(combatParticipants);
+        if (combatParticipants.size() >= 2 && rs.readyRoles.containsAll(combatParticipants)) {
+            if ("map_select".equals(rs.phase) || "char_select".equals(rs.phase)) {
+                rs.phase = "playing";
+                rs.matchFinished = false;
+                rs.readyRoles.clear();
+            }
+        }
+    }
+
+    private void handleGameOverMessage(Session session, String roomId, int senderRole, String message) {
+        if (roomId == null) return;
+
+        if (RANKED_ROOM_ID.equals(roomId)) {
+            ActiveRankedMatch match = ACTIVE_RANKED_MATCHES.get(senderRole);
+            if (match != null && match.roleA != senderRole && match.roleB != senderRole) {
+                return;
+            }
+            if (senderRole > 0) {
+                clearActiveMatchForRole(senderRole);
+            }
+            broadcastToRoom(roomId, message, null);
+            return;
+        }
+
+        RoomState rs = getOrCreateRoomState(roomId);
+        synchronized (rs) {
+            if (rs.matchFinished) {
+                return;
+            }
+            int winnerRole = extractJsonInt(message, "winnerRole", 0);
+            String winnerTeam = extractJsonString(message, "winnerTeam");
+            List<Integer> liveRoles = getActiveCombatRolesInRoom(roomId);
+            if (winnerRole <= 0 && (winnerTeam == null || winnerTeam.isBlank()) && liveRoles.size() > 1) {
+                return;
+            }
+            rs.matchFinished = true;
+            rs.phase = "gameover";
+            rs.readyRoles.clear();
+        }
+        broadcastToRoom(roomId, message, null);
     }
 
     @OnClose
@@ -298,6 +406,12 @@ public class SmashSocket {
             }
             if (existingRole != null && existingRole > 0) {
                 clearActiveMatchForRole(existingRole);
+                RoomState prevRs = ROOM_STATES.get(prevRoom);
+                if (prevRs != null) {
+                    synchronized (prevRs) {
+                        prevRs.readyRoles.remove(existingRole);
+                    }
+                }
             }
             SESSION_ROOMS.put(session.getId(), roomId);
             broadcastRoomRoster(prevRoom);
@@ -305,7 +419,7 @@ public class SmashSocket {
             SESSION_ROOMS.put(session.getId(), roomId);
         }
 
-        int maxCap = RANKED_ROOM_ID.equals(roomId) ? 20 : ("lobby".equals(roomId) ? 30 : 4);
+        int maxCap = RANKED_ROOM_ID.equals(roomId) ? 20 : ("lobby".equals(roomId) ? 30 : MAX_COMBAT_SLOTS);
         int role = (existingRole != null && existingRole > 0 && existingRole <= maxCap
                 && !isRoleInUse(roomId, existingRole, session.getId()))
                 ? existingRole
@@ -338,6 +452,61 @@ public class SmashSocket {
                 + "\"authenticated\":" + (loggedInUser != null) + "}");
 
         broadcastRoomRoster(roomId);
+        if (!"lobby".equals(roomId) && !RANKED_ROOM_ID.equals(roomId)) {
+            sendRoomState(session, roomId);
+        }
+    }
+
+    private List<Integer> getActiveCombatRolesInRoom(String roomId) {
+        List<Integer> list = new ArrayList<>();
+        for (Map.Entry<String, String> entry : SESSION_ROOMS.entrySet()) {
+            if (!roomId.equals(entry.getValue())) continue;
+            Session s = SESSIONS.get(entry.getKey());
+            if (s == null || !s.isOpen()) continue;
+            Integer r = SESSION_ROLES.get(entry.getKey());
+            if (r != null && r >= 1 && r <= MAX_COMBAT_SLOTS && !list.contains(r)) {
+                list.add(r);
+            }
+        }
+        list.sort(Integer::compareTo);
+        return list;
+    }
+
+    private void sendRoomState(Session target, String roomId) {
+        RoomState rs = getOrCreateRoomState(roomId);
+        String json;
+        synchronized (rs) {
+            json = buildRoomStateJson(roomId, rs);
+        }
+        sendText(target, json);
+    }
+
+    private void broadcastRoomState(String roomId) {
+        RoomState rs = getOrCreateRoomState(roomId);
+        String json;
+        synchronized (rs) {
+            json = buildRoomStateJson(roomId, rs);
+        }
+        broadcastToRoom(roomId, json, null);
+    }
+
+    private String buildRoomStateJson(String roomId, RoomState rs) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"type\":\"room_state\",")
+          .append("\"roomId\":\"").append(escapeJson(roomId)).append("\",")
+          .append("\"phase\":\"").append(escapeJson(rs.phase)).append("\",")
+          .append("\"stageKey\":\"").append(escapeJson(rs.stageKey)).append("\",")
+          .append("\"mode\":\"").append(escapeJson(rs.mode)).append("\",")
+          .append("\"matchFinished\":").append(rs.matchFinished).append(",")
+          .append("\"readyRoles\":[");
+        boolean first = true;
+        for (Integer r : rs.readyRoles) {
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(r);
+        }
+        sb.append("]}");
+        return sb.toString();
     }
 
     private boolean isRoleInUse(String roomId, int role, String ignoreSessionId) {
@@ -412,11 +581,29 @@ public class SmashSocket {
             }
         }
 
+        if (roomId != null && leftRole != null && leftRole > 0 && !RANKED_ROOM_ID.equals(roomId) && !"lobby".equals(roomId)) {
+            RoomState rs = ROOM_STATES.get(roomId);
+            if (rs != null) {
+                synchronized (rs) {
+                    rs.readyRoles.remove(leftRole);
+                    List<Integer> remaining = getActiveCombatRolesInRoom(roomId);
+                    if (remaining.isEmpty()) {
+                        rs.phase = "map_select";
+                        rs.matchFinished = false;
+                        rs.readyRoles.clear();
+                    }
+                }
+            }
+        }
+
         if (roomId != null) {
             if (leftRole != null && leftRole > 0) {
                 broadcastToRoom(roomId, "{\"type\":\"leave\",\"role\":" + leftRole + "}", null);
             }
             broadcastRoomRoster(roomId);
+            if (!RANKED_ROOM_ID.equals(roomId) && !"lobby".equals(roomId)) {
+                broadcastRoomState(roomId);
+            }
         }
     }
 
@@ -434,8 +621,17 @@ public class SmashSocket {
             winnerRole = extractJsonInt(rawPayload, "winner", 0);
         }
         int loserRole = extractJsonInt(rawPayload, "loserRole", 0);
+        ActiveRankedMatch activeMatch = ACTIVE_RANKED_MATCHES.get(winnerRole);
+        if (activeMatch == null && loserRole > 0) {
+            activeMatch = ACTIVE_RANKED_MATCHES.get(loserRole);
+        }
         if (loserRole <= 0 && winnerRole > 0) {
-            loserRole = findOtherRoleInRoom(roomId, winnerRole);
+            if (activeMatch != null) {
+                loserRole = (activeMatch.roleA == winnerRole) ? activeMatch.roleB : activeMatch.roleA;
+            }
+            if (loserRole <= 0) {
+                loserRole = findOtherRoleInRoom(roomId, winnerRole);
+            }
             if (loserRole <= 0) {
                 loserRole = (winnerRole == 1) ? 2 : 1;
             }
@@ -444,7 +640,6 @@ public class SmashSocket {
             return;
         }
 
-        ActiveRankedMatch activeMatch = ACTIVE_RANKED_MATCHES.get(winnerRole);
         String matchIdToken = extractJsonString(rawPayload, "matchId");
         if ((matchIdToken == null || matchIdToken.isBlank()) && activeMatch != null) {
             matchIdToken = activeMatch.matchId;
@@ -718,6 +913,14 @@ public class SmashSocket {
             }
         }
         return sb.toString();
+    }
+
+    private static final class RoomState {
+        String phase = "map_select";
+        String stageKey = "battlefield";
+        String mode = "ffa";
+        boolean matchFinished = false;
+        final Set<Integer> readyRoles = new HashSet<>();
     }
 
     private record RankedQueueEntry(
