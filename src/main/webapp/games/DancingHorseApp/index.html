@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <!-- 文字コードをUTF-8に指定（日本語の文字化け防止） -->
+    <meta charset="UTF-8">
+
+    <!-- PC・スマートフォンなどの画面幅に合わせて表示を調整 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <!-- ブラウザのタブに表示されるタイトル -->
+    <title>🐴🕺 Dancing Horse Revolution - 仁王立ちダンシングホース音ゲー</title>
+
+    <!-- ゲーム画面のデザイン・レイアウトを読み込む -->
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+    <!-- ゲーム全体を配置する親要素 -->
+    <div id="game-container">
+
+        <!--
+            ゲームの描画領域（Canvas）
+
+            JavaScriptのgame.jsから、このCanvasに
+            背景・キャラクター・ノーツ・スコアなどを描画する。
+
+            width  : Canvas内部の横幅（980px）
+            height : Canvas内部の高さ（620px）
+        -->
+        <canvas id="gameCanvas" width="980" height="620" aria-label="Dancing Horse Revolution ゲーム画面" role="img">
+            お使いのブラウザはCanvasに対応していません。
+        </canvas>
+
+    </div>
+
+    <!--
+        操作方法の説明欄
+
+        ゲームの操作キーをプレイヤーに案内する。
+        kbdタグはキーボードのキーを表すために使用する。
+    -->
+    <div id="instructions">
+
+        <!-- 選曲画面で使用する操作方法 -->
+        <span>
+            【選曲】
+            <kbd>↑</kbd>
+            <kbd>↓</kbd>
+            / クリック : 曲選択 |
+            <kbd>←</kbd>
+            <kbd>→</kbd>
+            /
+            <kbd>A</kbd>
+            <kbd>D</kbd>
+            / 枠クリック : 難易度切替 (NORMAL / HARD / EXPERT) |
+            <kbd>Space</kbd>
+            /
+            <kbd>Enter</kbd>
+            : 開始
+        </span>
+
+        <br>
+
+        <!-- ゲームプレイ中に使用する操作方法 -->
+        <span class="play-instructions">
+            【プレイ】
+            <kbd>←</kbd>
+            <kbd>↑</kbd>
+            <kbd>↓</kbd>
+            <kbd>→</kbd>
+            /
+            <kbd>D</kbd>
+            <kbd>F</kbd>
+            <kbd>J</kbd>
+            <kbd>K</kbd>
+            : ステップ |
+            <kbd>Tab</kbd>
+            : 仁王立ち/四足切替 |
+            <kbd>Space</kbd>
+            : フィーバー |
+            <kbd>Esc</kbd>
+            /
+            <kbd>P</kbd>
+            / 右上MENUボタン
+            : ポーズ・曲選択（ホーム）へ戻る
+        </span>
+
+        <br>
+
+        <!-- ライフシステムとゲームオーバーのルール案内 -->
+        <span class="life-instructions" style="color: #ff9fb2; font-size: 11px;">
+            【ライフ】 MISSで減少 / PERFECT・GREATで回復（フィーバー時ボーナス） | ライフが0になるとゲームオーバー！
+        </span>
+
+    </div>
+
+    <!--
+        ゲーム本体のJavaScriptを読み込む。
+
+        CanvasのHTML要素を先に読み込んでおく必要があるため、
+        bodyの末尾に配置している。
+    -->
+    <script src="game.js"></script>
+
+</body>
+
+</html>
