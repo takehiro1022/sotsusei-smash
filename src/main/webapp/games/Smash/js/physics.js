@@ -14,8 +14,8 @@ globalThis.ULTIMATE_HIT_GAIN = (typeof ULTIMATE_HIT_GAIN === "number") ? ULTIMAT
 globalThis.ULTIMATE_HURT_GAIN = (typeof ULTIMATE_HURT_GAIN === "number") ? ULTIMATE_HURT_GAIN : 18;
 globalThis.MAX_MP = (typeof MAX_MP === "number") ? MAX_MP : 100;
 globalThis.GUARDIAN_INVINCIBLE_HITS = (typeof GUARDIAN_INVINCIBLE_HITS === "number") ? GUARDIAN_INVINCIBLE_HITS : 5;
-globalThis.GUARDIAN_INVINCIBLE_FRAMES = (typeof GUARDIAN_INVINCIBLE_FRAMES === "number") ? GUARDIAN_INVINCIBLE_FRAMES : 90;
-globalThis.SUMMON_CLONE_MAX_PERCENT = (typeof SUMMON_CLONE_MAX_PERCENT === "number") ? SUMMON_CLONE_MAX_PERCENT : 120;
+globalThis.GUARDIAN_INVINCIBLE_FRAMES = (typeof GUARDIAN_INVINCIBLE_FRAMES === "number") ? GUARDIAN_INVINCIBLE_FRAMES : 180;
+globalThis.SUMMON_CLONE_MAX_PERCENT = (typeof SUMMON_CLONE_MAX_PERCENT === "number") ? SUMMON_CLONE_MAX_PERCENT : 100;
 
 function getKnockbackMultiplier(percent, weight = 1.0) {
   const pct = Math.max(0, Number(percent) || 0);
@@ -107,7 +107,6 @@ function getSmashLikeMoveAcc(entity, spec) {
   return baseAcc * 0.48;
 }
 
-// 地上摩擦は強め、空中は復帰しやすいように滑りを残す
 function getSmashLikeFriction(entity, spec) {
   const baseFriction = (spec && typeof spec.friction === "number") ? spec.friction : 0.85;
   if (entity && entity.onIce) {
@@ -119,7 +118,6 @@ function getSmashLikeFriction(entity, spec) {
   return Math.max(0.88, Math.min(0.95, baseFriction * 0.94));
 }
 
-// 方向転換時の横速度ブレーキ（地上は強く、空中は復帰を邪魔しない程度に抑える）
 function applyTurnaroundFriction(entity, inputDir, dtScale = 1) {
   if (!entity || !inputDir) return;
   const movingOpposite = (inputDir < 0 && entity.vx > 0.15) || (inputDir > 0 && entity.vx < -0.15);
@@ -169,6 +167,7 @@ function isSmashPrioritizedOverMove(entity, smashKeyDown = false) {
 
 function canStartSmashChargeNow(entity) {
   if (!entity) return false;
+  if (typeof hasTraitOnKeyK === "function" && hasTraitOnKeyK(entity)) return false;
   if (entity.stocks <= 0 || entity.stun > 0 || entity.frozen || entity.burnedOut || entity.shielding) return false;
   if (entity.atkTimer > 0 || entity.cooldown > 0) return false;
   return Boolean(entity.onGround && Math.abs(entity.vx) <= 1.6);
@@ -305,7 +304,7 @@ function getMeleeHitbox(p, nowMs = performance.now()) {
     };
   }
 
-  const isHammerCrit = p.charKey === "hammer" && isSmash && isHammerCritState(p, nowMs);
+  const isHammerCrit = p.charKey === "hammer" && isSmash && (typeof isHammerCritState === "function" ? isHammerCritState(p, nowMs) : false);
   const chargeBonusW = isSmash ? Math.round((p.smashChargeRatio || 0) * 14) : 0;
   let w = (isSmash ? 60 : 40) + chargeBonusW;
   let h = isSmash ? 42 : 26;
@@ -332,8 +331,10 @@ function checkHitEnemyClonesByBoxForActor(attackerRole, box, dmg, basePower, dir
       if (isBlockedByStageSegment(originX, originY, cl.x + cl.w * 0.5, cl.y + cl.h * 0.5)) continue;
     }
     if (hitOwnerList) hitOwnerList.push(ownerRole);
-    if (typeof sendHitFromActorToClone === "function") {
-      sendHitFromActorToClone(attackerRole, ownerRole, dmg, basePower, dir, effect, upAngleMult, hitMeta);
+    if (typeof window.sendHitFromActorToClone === "function") {
+      window.sendHitFromActorToClone(attackerRole, ownerRole, dmg, basePower, dir, effect, upAngleMult, hitMeta);
+    } else if (typeof applyHitToCloneByOwner === "function") {
+      applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect, upAngleMult, hitMeta);
     }
     return true;
   }
@@ -361,10 +362,10 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
   const nowMs = performance.now();
 
   const attacker = players[attackerRole];
-  if (attacker && !hitMeta.fromClone && !hitMeta.wasUlt && !isUltimatesDisabled()) {
+  if (attacker && !hitMeta.fromClone && !hitMeta.wasUlt && typeof isUltimatesDisabled === "function" && !isUltimatesDisabled()) {
     addUltimateGauge(attacker, globalThis.ULTIMATE_HIT_GAIN);
   }
-  if (targetEntity && !hitMeta.wasUlt && !isUltimatesDisabled()) {
+  if (targetEntity && !hitMeta.wasUlt && typeof isUltimatesDisabled === "function" && !isUltimatesDisabled()) {
     addUltimateGauge(targetEntity, globalThis.ULTIMATE_HURT_GAIN);
   }
   if (attacker && !hitMeta.fromClone) {
@@ -378,12 +379,12 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
         attacker.invincibleTimer = globalThis.GUARDIAN_INVINCIBLE_FRAMES;
       }
     }
-    if (attacker.charKey === "hammer" && wasSmash) {
+    if (attacker.charKey === "hammer" && wasSmash && typeof handleHammerHitProgress === "function") {
       handleHammerHitProgress(attacker, !!hitMeta.wasCrit);
     }
   }
 
-  if (targetEntity.charKey === "hammer") {
+  if (targetEntity.charKey === "hammer" && typeof handleHammerIncomingHit === "function") {
     handleHammerIncomingHit(targetEntity, wasSmash, wasLight, nowMs);
   }
 
@@ -490,13 +491,13 @@ function applyDamageToMe(me, spec, dmg, basePower, dir, upAngleMult = 0.62, pier
   const maxShield = typeof MAX_SHIELD !== "undefined" ? MAX_SHIELD : 160;
   const wasSmash = !!hitMeta.wasSmash;
   spawnHitSpark(me.x + me.w * 0.5, me.y + me.h * 0.5, wasSmash ? "#fde047" : "#fb7185", wasSmash ? 14 : 6);
-  if (!hitMeta.wasUlt && !isUltimatesDisabled()) {
+  if (!hitMeta.wasUlt && typeof isUltimatesDisabled === "function" && !isUltimatesDisabled()) {
     addUltimateGauge(me, globalThis.ULTIMATE_HURT_GAIN);
   }
 
   const nowMs = performance.now();
   let hammerChanged = false;
-  if (me.charKey === "hammer") {
+  if (me.charKey === "hammer" && typeof handleHammerIncomingHit === "function") {
     const res = handleHammerIncomingHit(me, wasSmash, !!hitMeta.wasLight, nowMs);
     hammerChanged = res.changed;
   }
@@ -548,7 +549,7 @@ function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, u
   spawnHitSpark(cl.x + cl.w * 0.5, cl.y + cl.h * 0.5, "#99f6e4", 6);
 
   let cloneHammerChanged = false;
-  if (cl.charKey === "hammer") {
+  if (cl.charKey === "hammer" && typeof handleHammerIncomingHit === "function") {
     const res = handleHammerIncomingHit(cl, !!hitMeta.wasSmash, !!hitMeta.wasLight, performance.now());
     cloneHammerChanged = res.changed;
   }
@@ -595,6 +596,72 @@ function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, u
 function applyHitToMyClone(dmg, basePower, dir, effect = null, upAngleMult = 0.62, hitMeta = {}) {
   if (entryBlockedByHost || isRoomFullBlocked || isSpectator || myRole === 0) return;
   applyHitToCloneByOwner(myRole, dmg, basePower, dir, effect, upAngleMult, hitMeta);
+}
+
+if (typeof window.sendHitFromActorToClone !== "function") {
+  window.sendHitFromActorToClone = function sendHitFromActorToClone(
+    attackerRole,
+    ownerRole,
+    dmg,
+    basePower,
+    hitDir,
+    effect = null,
+    upAngleMult = 0.62,
+    hitMeta = {}
+  ) {
+    const cl = clones[ownerRole];
+    if (!cl || !cl.active) return;
+
+    const attacker = players[attackerRole];
+    if (attacker && !hitMeta.fromClone && !hitMeta.wasUlt && typeof addUltimateGauge === "function" && typeof isUltimatesDisabled === "function" && !isUltimatesDisabled()) {
+      addUltimateGauge(attacker, globalThis.ULTIMATE_HIT_GAIN || 25);
+    }
+    if (attacker && !hitMeta.fromClone) {
+      if (attacker.charKey === "elementalist") {
+        attacker.mp = Math.min(globalThis.MAX_MP || 100, (attacker.mp || 0) + 5);
+      }
+      if (attacker.charKey === "guardian" && hitMeta.wasLight && (attacker.invincibleTimer || 0) <= 0) {
+        const reqHits = typeof GUARDIAN_INVINCIBLE_HITS !== "undefined" ? GUARDIAN_INVINCIBLE_HITS : 5;
+        const invFrames = typeof GUARDIAN_INVINCIBLE_FRAMES !== "undefined" ? GUARDIAN_INVINCIBLE_FRAMES : 180;
+        attacker.guardianHits = (attacker.guardianHits || 0) + 1;
+        if (attacker.guardianHits >= reqHits) {
+          attacker.guardianHits = 0;
+          attacker.invincibleTimer = Math.max(attacker.invincibleTimer || 0, invFrames);
+          if (typeof spawnHitSpark === "function") {
+            spawnHitSpark(attacker.x + attacker.w * 0.5, attacker.y + attacker.h * 0.5, "#38bdf8", 14);
+          }
+          if (attacker.role === myRole && !isPracticeMode && typeof sendMyState === "function") {
+            sendMyState(attacker, true);
+          }
+        }
+      }
+      if (attacker.charKey === "hammer" && hitMeta.wasSmash && typeof handleHammerHitProgress === "function") {
+        handleHammerHitProgress(attacker, !!hitMeta.wasCrit);
+        if (attacker.role === myRole && !isPracticeMode && typeof sendMyState === "function") {
+          sendMyState(attacker, true);
+        }
+      }
+    }
+
+    applyHitToCloneByOwner(ownerRole, dmg, basePower, hitDir, effect, upAngleMult, hitMeta);
+
+    if (!isPracticeMode && typeof ws !== "undefined" && ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({
+          type: "clone_hit",
+          attackerRole,
+          ownerRole,
+          dmg,
+          basePower,
+          hitDir,
+          effect,
+          upAngleMult,
+          hitMeta,
+          clone: clones[ownerRole] || null
+        }));
+      } catch (_) {}
+    }
+  };
 }
 
 function resolveStageCollisions(entity, prevX, prevY, maxJumps, canDropPlatforms, dtScale = 1) {
