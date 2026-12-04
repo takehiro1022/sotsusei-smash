@@ -1,57 +1,34 @@
-if (typeof BLAST_MARGIN_X === "undefined") {
-  var BLAST_MARGIN_X = 640;
-}
-if (typeof BLAST_TOP_MARGIN === "undefined") {
-  var BLAST_TOP_MARGIN = 520;
-}
-if (typeof BLAST_BOTTOM_MARGIN === "undefined") {
-  var BLAST_BOTTOM_MARGIN = 480;
-}
+globalThis.BLAST_MARGIN_X = (typeof BLAST_MARGIN_X === "number") ? BLAST_MARGIN_X : 640;
+globalThis.BLAST_TOP_MARGIN = (typeof BLAST_TOP_MARGIN === "number") ? BLAST_TOP_MARGIN : 520;
+globalThis.BLAST_BOTTOM_MARGIN = (typeof BLAST_BOTTOM_MARGIN === "number") ? BLAST_BOTTOM_MARGIN : 480;
 
-if (typeof EFFECTIVE_GRAVITY_ACCEL === "undefined") {
-  var EFFECTIVE_GRAVITY_ACCEL = (typeof GRAVITY_ACCEL === "number") ? GRAVITY_ACCEL * 1.38 : 0.76;
-}
-if (typeof EFFECTIVE_MAX_FALL_SPEED === "undefined") {
-  var EFFECTIVE_MAX_FALL_SPEED = (typeof MAX_FALL_SPEED === "number") ? MAX_FALL_SPEED * 1.22 : 17.5;
-}
-if (typeof KNOCKBACK_EXTRA_MULT === "undefined") {
-  var KNOCKBACK_EXTRA_MULT = 0.42;
-}
-if (typeof ULTIMATE_MAX_GAUGE === "undefined") {
-  var ULTIMATE_MAX_GAUGE = 500;
-}
-if (typeof ULTIMATE_HIT_GAIN === "undefined") {
-  var ULTIMATE_HIT_GAIN = 25;
-}
-if (typeof ULTIMATE_HURT_GAIN === "undefined") {
-  var ULTIMATE_HURT_GAIN = 18;
-}
-if (typeof MAX_MP === "undefined") {
-  var MAX_MP = 100;
-}
-if (typeof GUARDIAN_INVINCIBLE_HITS === "undefined") {
-  var GUARDIAN_INVINCIBLE_HITS = 5;
-}
-if (typeof GUARDIAN_INVINCIBLE_FRAMES === "undefined") {
-  var GUARDIAN_INVINCIBLE_FRAMES = 90;
-}
-if (typeof SUMMON_CLONE_MAX_PERCENT === "undefined") {
-  var SUMMON_CLONE_MAX_PERCENT = 120;
-}
+globalThis.EFFECTIVE_GRAVITY_ACCEL = (typeof EFFECTIVE_GRAVITY_ACCEL === "number")
+  ? EFFECTIVE_GRAVITY_ACCEL
+  : ((typeof GRAVITY_ACCEL === "number") ? GRAVITY_ACCEL * 1.38 : 0.76);
+globalThis.EFFECTIVE_MAX_FALL_SPEED = (typeof EFFECTIVE_MAX_FALL_SPEED === "number")
+  ? EFFECTIVE_MAX_FALL_SPEED
+  : ((typeof MAX_FALL_SPEED === "number") ? MAX_FALL_SPEED * 1.22 : 17.5);
+globalThis.KNOCKBACK_EXTRA_MULT = (typeof KNOCKBACK_EXTRA_MULT === "number") ? KNOCKBACK_EXTRA_MULT : 0.42;
+globalThis.ULTIMATE_MAX_GAUGE = (typeof ULTIMATE_MAX_GAUGE === "number") ? ULTIMATE_MAX_GAUGE : 500;
+globalThis.ULTIMATE_HIT_GAIN = (typeof ULTIMATE_HIT_GAIN === "number") ? ULTIMATE_HIT_GAIN : 25;
+globalThis.ULTIMATE_HURT_GAIN = (typeof ULTIMATE_HURT_GAIN === "number") ? ULTIMATE_HURT_GAIN : 18;
+globalThis.MAX_MP = (typeof MAX_MP === "number") ? MAX_MP : 100;
+globalThis.GUARDIAN_INVINCIBLE_HITS = (typeof GUARDIAN_INVINCIBLE_HITS === "number") ? GUARDIAN_INVINCIBLE_HITS : 5;
+globalThis.GUARDIAN_INVINCIBLE_FRAMES = (typeof GUARDIAN_INVINCIBLE_FRAMES === "number") ? GUARDIAN_INVINCIBLE_FRAMES : 90;
+globalThis.SUMMON_CLONE_MAX_PERCENT = (typeof SUMMON_CLONE_MAX_PERCENT === "number") ? SUMMON_CLONE_MAX_PERCENT : 120;
 
 function getKnockbackMultiplier(percent, weight = 1.0) {
   const pct = Math.max(0, Number(percent) || 0);
   const w = Math.max(0.65, Number(weight) || 1.0);
   const pctScale = (typeof KNOCKBACK_PERCENT_SCALE === "number") ? KNOCKBACK_PERCENT_SCALE : 0.012;
   const powerScale = (typeof KNOCKBACK_POWER_SCALE === "number") ? KNOCKBACK_POWER_SCALE : 1.0;
-  // 0%では控えめ、100%で中程度、200%付近でバースト圏内に入るカーブ
   const curve = (1 + pct * pctScale) * (1 + Math.pow(pct / 160, 1.35) * 0.45);
-  return (curve / w) * powerScale * KNOCKBACK_EXTRA_MULT;
+  return (curve / w) * powerScale * globalThis.KNOCKBACK_EXTRA_MULT;
 }
 
 function getSmashGravityStep(entity, dtScale = 1) {
-  const baseGrav = (typeof EFFECTIVE_GRAVITY_ACCEL === "number")
-    ? EFFECTIVE_GRAVITY_ACCEL
+  const baseGrav = (typeof globalThis.EFFECTIVE_GRAVITY_ACCEL === "number")
+    ? globalThis.EFFECTIVE_GRAVITY_ACCEL
     : ((typeof GRAVITY_ACCEL === "number" ? GRAVITY_ACCEL : 0.40) * 1.38);
   const spec = (entity && typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[entity.charKey])
     ? CHAR_SPECS[entity.charKey]
@@ -74,8 +51,8 @@ function getSmashGravityStep(entity, dtScale = 1) {
 }
 
 function getSmashMaxFallSpeed(entity, fastFall = false) {
-  const baseMaxFall = (typeof EFFECTIVE_MAX_FALL_SPEED === "number")
-    ? EFFECTIVE_MAX_FALL_SPEED
+  const baseMaxFall = (typeof globalThis.EFFECTIVE_MAX_FALL_SPEED === "number")
+    ? globalThis.EFFECTIVE_MAX_FALL_SPEED
     : ((typeof MAX_FALL_SPEED === "number" ? MAX_FALL_SPEED : 12.5) * 1.22);
   const spec = (entity && typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[entity.charKey])
     ? CHAR_SPECS[entity.charKey]
@@ -103,10 +80,10 @@ function applySmashGravityAndFall(entity, dtScale = 1, fastFall = false) {
 function getBlastBounds() {
   const w = (typeof canvas !== "undefined" && canvas && canvas.width) ? canvas.width : 1080;
   const h = (typeof canvas !== "undefined" && canvas && canvas.height) ? canvas.height : 600;
-  const left = (typeof BLAST_LEFT === "number") ? Math.min(BLAST_LEFT, -BLAST_MARGIN_X) : -BLAST_MARGIN_X;
-  const right = (typeof BLAST_RIGHT === "number") ? Math.max(BLAST_RIGHT, w + BLAST_MARGIN_X) : w + BLAST_MARGIN_X;
-  const top = (typeof BLAST_TOP === "number") ? Math.min(BLAST_TOP, -BLAST_TOP_MARGIN) : -BLAST_TOP_MARGIN;
-  const bottom = (typeof BLAST_BOTTOM === "number") ? Math.max(BLAST_BOTTOM, h + BLAST_BOTTOM_MARGIN) : h + BLAST_BOTTOM_MARGIN;
+  const left = (typeof BLAST_LEFT === "number") ? Math.min(BLAST_LEFT, -globalThis.BLAST_MARGIN_X) : -globalThis.BLAST_MARGIN_X;
+  const right = (typeof BLAST_RIGHT === "number") ? Math.max(BLAST_RIGHT, w + globalThis.BLAST_MARGIN_X) : w + globalThis.BLAST_MARGIN_X;
+  const top = (typeof BLAST_TOP === "number") ? Math.min(BLAST_TOP, -globalThis.BLAST_TOP_MARGIN) : -globalThis.BLAST_TOP_MARGIN;
+  const bottom = (typeof BLAST_BOTTOM === "number") ? Math.max(BLAST_BOTTOM, h + globalThis.BLAST_BOTTOM_MARGIN) : h + globalThis.BLAST_BOTTOM_MARGIN;
   return { left, right, top, bottom };
 }
 
@@ -372,20 +349,20 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
 
   const attacker = players[attackerRole];
   if (attacker && !hitMeta.fromClone && !hitMeta.wasUlt && !isUltimatesDisabled()) {
-    addUltimateGauge(attacker, ULTIMATE_HIT_GAIN);
+    addUltimateGauge(attacker, globalThis.ULTIMATE_HIT_GAIN);
   }
   if (targetEntity && !hitMeta.wasUlt && !isUltimatesDisabled()) {
-    addUltimateGauge(targetEntity, ULTIMATE_HURT_GAIN);
+    addUltimateGauge(targetEntity, globalThis.ULTIMATE_HURT_GAIN);
   }
   if (attacker && !hitMeta.fromClone) {
     if (attacker.charKey === "elementalist") {
-      attacker.mp = Math.min(MAX_MP, (attacker.mp || 0) + 5);
+      attacker.mp = Math.min(globalThis.MAX_MP, (attacker.mp || 0) + 5);
     }
     if (attacker.charKey === "guardian" && wasLight && (attacker.invincibleTimer || 0) <= 0) {
       attacker.guardianHits = (attacker.guardianHits || 0) + 1;
-      if (attacker.guardianHits >= GUARDIAN_INVINCIBLE_HITS) {
+      if (attacker.guardianHits >= globalThis.GUARDIAN_INVINCIBLE_HITS) {
         attacker.guardianHits = 0;
-        attacker.invincibleTimer = GUARDIAN_INVINCIBLE_FRAMES;
+        attacker.invincibleTimer = globalThis.GUARDIAN_INVINCIBLE_FRAMES;
       }
     }
     if (attacker.charKey === "hammer" && wasSmash) {
@@ -501,7 +478,7 @@ function applyDamageToMe(me, spec, dmg, basePower, dir, upAngleMult = 0.62, pier
   const wasSmash = !!hitMeta.wasSmash;
   spawnHitSpark(me.x + me.w * 0.5, me.y + me.h * 0.5, wasSmash ? "#fde047" : "#fb7185", wasSmash ? 14 : 6);
   if (!hitMeta.wasUlt && !isUltimatesDisabled()) {
-    addUltimateGauge(me, ULTIMATE_HURT_GAIN);
+    addUltimateGauge(me, globalThis.ULTIMATE_HURT_GAIN);
   }
 
   const nowMs = performance.now();
@@ -590,7 +567,7 @@ function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, u
     }
   }
 
-  if (cl.percent >= SUMMON_CLONE_MAX_PERCENT) {
+  if (cl.percent >= globalThis.SUMMON_CLONE_MAX_PERCENT) {
     delete clones[ownerRole];
     if (owner) {
       owner.hasClone = false;
