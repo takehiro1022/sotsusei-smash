@@ -107,26 +107,26 @@ function getSmashLikeMoveAcc(entity, spec) {
   return baseAcc * 0.48;
 }
 
-// 地上摩擦を強め、氷床・空中も滑りを抑える
+// 地上摩擦は強め、空中は復帰しやすいように滑りを残す
 function getSmashLikeFriction(entity, spec) {
   const baseFriction = (spec && typeof spec.friction === "number") ? spec.friction : 0.85;
   if (entity && entity.onIce) {
-    return Math.min(0.76, Math.max(0.58, baseFriction * 0.78));
+    return Math.min(0.82, Math.max(0.66, baseFriction * 0.85));
   }
   if (entity && entity.onGround) {
     return Math.min(0.46, Math.max(0.26, baseFriction * 0.44));
   }
-  return Math.max(0.72, Math.min(0.84, baseFriction * 0.78));
+  return Math.max(0.88, Math.min(0.95, baseFriction * 0.94));
 }
 
-// 方向転換時の横速度ブレーキ（反転摩擦）
+// 方向転換時の横速度ブレーキ（地上は強く、空中は復帰を邪魔しない程度に抑える）
 function applyTurnaroundFriction(entity, inputDir, dtScale = 1) {
   if (!entity || !inputDir) return;
   const movingOpposite = (inputDir < 0 && entity.vx > 0.15) || (inputDir > 0 && entity.vx < -0.15);
   if (!movingOpposite) return;
-  const turnBrake = entity.onGround ? 0.25 : 0.56;
+  const turnBrake = entity.onGround ? 0.25 : 0.86;
   entity.vx *= Math.pow(turnBrake, dtScale);
-  if (Math.abs(entity.vx) < 0.18) {
+  if (Math.abs(entity.vx) < 0.15) {
     entity.vx = 0;
   }
 }
