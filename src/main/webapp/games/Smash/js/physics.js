@@ -1,10 +1,53 @@
-const BLAST_MARGIN_X = 640;
-const BLAST_TOP_MARGIN = 520;
-const BLAST_BOTTOM_MARGIN = 480;
+if (typeof BLAST_MARGIN_X === "undefined") {
+  var BLAST_MARGIN_X = 640;
+}
+if (typeof BLAST_TOP_MARGIN === "undefined") {
+  var BLAST_TOP_MARGIN = 520;
+}
+if (typeof BLAST_BOTTOM_MARGIN === "undefined") {
+  var BLAST_BOTTOM_MARGIN = 480;
+}
 
-const EFFECTIVE_GRAVITY_ACCEL = (typeof GRAVITY_ACCEL === "number") ? GRAVITY_ACCEL * 1.38 : 0.76;
-const EFFECTIVE_MAX_FALL_SPEED = (typeof MAX_FALL_SPEED === "number") ? MAX_FALL_SPEED * 1.22 : 17.5;
-const KNOCKBACK_EXTRA_MULT = 1.55;
+if (typeof EFFECTIVE_GRAVITY_ACCEL === "undefined") {
+  var EFFECTIVE_GRAVITY_ACCEL = (typeof GRAVITY_ACCEL === "number") ? GRAVITY_ACCEL * 1.38 : 0.76;
+}
+if (typeof EFFECTIVE_MAX_FALL_SPEED === "undefined") {
+  var EFFECTIVE_MAX_FALL_SPEED = (typeof MAX_FALL_SPEED === "number") ? MAX_FALL_SPEED * 1.22 : 17.5;
+}
+if (typeof KNOCKBACK_EXTRA_MULT === "undefined") {
+  var KNOCKBACK_EXTRA_MULT = 0.42;
+}
+if (typeof ULTIMATE_MAX_GAUGE === "undefined") {
+  var ULTIMATE_MAX_GAUGE = 500;
+}
+if (typeof ULTIMATE_HIT_GAIN === "undefined") {
+  var ULTIMATE_HIT_GAIN = 25;
+}
+if (typeof ULTIMATE_HURT_GAIN === "undefined") {
+  var ULTIMATE_HURT_GAIN = 18;
+}
+if (typeof MAX_MP === "undefined") {
+  var MAX_MP = 100;
+}
+if (typeof GUARDIAN_INVINCIBLE_HITS === "undefined") {
+  var GUARDIAN_INVINCIBLE_HITS = 5;
+}
+if (typeof GUARDIAN_INVINCIBLE_FRAMES === "undefined") {
+  var GUARDIAN_INVINCIBLE_FRAMES = 90;
+}
+if (typeof SUMMON_CLONE_MAX_PERCENT === "undefined") {
+  var SUMMON_CLONE_MAX_PERCENT = 120;
+}
+
+function getKnockbackMultiplier(percent, weight = 1.0) {
+  const pct = Math.max(0, Number(percent) || 0);
+  const w = Math.max(0.65, Number(weight) || 1.0);
+  const pctScale = (typeof KNOCKBACK_PERCENT_SCALE === "number") ? KNOCKBACK_PERCENT_SCALE : 0.012;
+  const powerScale = (typeof KNOCKBACK_POWER_SCALE === "number") ? KNOCKBACK_POWER_SCALE : 1.0;
+  // 0%では控えめ、100%で中程度、200%付近でバースト圏内に入るカーブ
+  const curve = (1 + pct * pctScale) * (1 + Math.pow(pct / 160, 1.35) * 0.45);
+  return (curve / w) * powerScale * KNOCKBACK_EXTRA_MULT;
+}
 
 function getSmashGravityStep(entity, dtScale = 1) {
   const baseGrav = (typeof EFFECTIVE_GRAVITY_ACCEL === "number")
@@ -413,7 +456,7 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
     targetEntity.smashPendingStop = false;
     targetEntity.smashChargeRatio = 0;
     targetEntity.knockbackLockFrames = 10;
-    const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
+    const kbScale = getKnockbackMultiplier(targetEntity.percent, spec.weight || 1.0);
     const power = basePower || 12.5;
     targetEntity.vx = (dir || 1) * power * 1.2 * kbScale;
     targetEntity.vy = -power * Math.min(0.32, (upAngleMult || 0.55) * 0.45) * kbScale;
@@ -439,7 +482,7 @@ function applyIncomingHitToEntity(targetEntity, attackerRole, dmg, basePower, di
     targetEntity.smashPendingStop = false;
     targetEntity.smashChargeRatio = 0;
     targetEntity.knockbackLockFrames = 10;
-    const kbScale = ((1 + targetEntity.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
+    const kbScale = getKnockbackMultiplier(targetEntity.percent, spec.weight || 1.0);
     const isHorizontal = hitMeta.isHorizontal !== false;
     if (isHorizontal) {
       targetEntity.vx = (dir || 1) * basePower * (wasSmash ? 1.35 : 1.15) * kbScale;
@@ -494,7 +537,7 @@ function applyDamageToMe(me, spec, dmg, basePower, dir, upAngleMult = 0.62, pier
     me.smashPendingStop = false;
     me.smashChargeRatio = 0;
     me.knockbackLockFrames = 10;
-    const kbScale = ((1 + me.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
+    const kbScale = getKnockbackMultiplier(me.percent, spec.weight || 1.0);
     const isHorizontal = hitMeta.isHorizontal !== false;
     if (isHorizontal) {
       me.vx = (dir || 1) * basePower * (wasSmash ? 1.35 : 1.15) * kbScale;
@@ -530,7 +573,7 @@ function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, u
     cl.percent += (dmg || 4);
   } else if (effect === "trap_wind") {
     const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[cl.charKey]) ? CHAR_SPECS[cl.charKey] : { weight: 1.0 };
-    const kbScale = ((1 + cl.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
+    const kbScale = getKnockbackMultiplier(cl.percent, spec.weight || 1.0);
     const power = basePower || 12.5;
     cl.percent += (dmg || 8);
     cl.vx = (dir || 1) * power * 1.2 * kbScale;
@@ -541,7 +584,7 @@ function applyHitToCloneByOwner(ownerRole, dmg, basePower, dir, effect = null, u
     cl.percent += dmg;
     if (basePower > 0) {
       const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[cl.charKey]) ? CHAR_SPECS[cl.charKey] : { weight: 1.0 };
-      const kbScale = ((1 + cl.percent * KNOCKBACK_PERCENT_SCALE) / (spec.weight || 1.0)) * KNOCKBACK_POWER_SCALE * KNOCKBACK_EXTRA_MULT;
+      const kbScale = getKnockbackMultiplier(cl.percent, spec.weight || 1.0);
       cl.vx = dir * basePower * 1.15 * kbScale;
       cl.vy = -basePower * Math.min(0.32, (upAngleMult || 0.62) * 0.45) * kbScale;
     }
