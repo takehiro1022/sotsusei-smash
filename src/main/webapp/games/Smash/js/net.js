@@ -656,6 +656,3 @@ function draw(nowMs = performance.now()) {
   drawHitSparks();
   drawPhaseOverlay();
 }
-```[cite: 6]
-
-次は最後に **`main.js` 完全版**を出します。準備ができたら「main」と送ってください。
