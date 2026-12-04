@@ -78,6 +78,7 @@ const SAFE_COLOR_CHOICES = (typeof PLAYER_COLOR_CHOICES !== "undefined" && Array
     ];
 
 const CHAT_HISTORY_STORAGE_PREFIX = "smash_chat_history_v1:";
+const TRAIT_CHARS_USING_K = new Set(["enhancer", "elementalist", "summoner", "trapper"]);
 
 function normalizeBotLevel(raw) {
   const num = Number(raw);
@@ -315,6 +316,13 @@ function getCurrentStage() {
   return { name: "戦場" };
 }
 
+function safeWsSend(payload) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(typeof payload === "string" ? payload : JSON.stringify(payload));
+  } catch (_) {}
+}
+
 if (typeof findSolidBeneath !== "function") {
   window.findSolidBeneath = function findSolidBeneath(x, y) {
     const st = typeof getCurrentStage === "function" ? getCurrentStage() : null;
@@ -343,108 +351,331 @@ if (typeof findSolidBeneath !== "function") {
   };
 }
 
-if (typeof sendHitFromActorToTarget !== "function") {
-  window.sendHitFromActorToTarget = function sendHitFromActorToTarget(
-    attackerRole,
-    targetRole,
-    dmg,
-    basePower,
-    hitDir,
-    effect = null,
-    upAngleMult = 0.65,
-    meta = {}
-  ) {
-    const maxP = getMaxBattlePlayersCount();
-    if (targetRole < 1 || targetRole > maxP || isRoleSpectating(targetRole)) return;
-    const target = players[targetRole];
-    if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) return;
-    if ((target.invincibleTimer || 0) > 0) return;
+function hasTraitOnKeyK(actor) {
+  return Boolean(actor && TRAIT_CHARS_USING_K.has(actor.charKey));
+}
 
-    const attacker = (attackerRole >= 1 && attackerRole <= maxP) ? players[attackerRole] : null;
-    if (attacker && typeof addUltimateGauge === "function") {
-      addUltimateGauge(attacker, Math.max(8, (dmg || 8) * 2.5));
-    }
-    if (typeof addUltimateGauge === "function") {
-      addUltimateGauge(target, Math.max(6, (dmg || 8) * 1.8));
-    }
+function executeTraitForEntity(actor, nowMs = performance.now()) {
+  if (!actor) return false;
+  if ((actor.stocks || 0) <= 0 || (actor.stun || 0) > 0 || actor.frozen || actor.burnedOut || actor.shielding) {
+    return false;
+  }
 
-    if (target.shielding && !meta.pierceGuard) {
-      target.shieldHp = Math.max(0, (target.shieldHp || 100) - (dmg || 8) * 1.6);
-      if (target.shieldHp <= 0 && typeof triggerBurnout === "function") {
-        triggerBurnout(target);
+  switch (actor.charKey) {
+    case "enhancer":
+      if (typeof tryEnhanceSelfForEntity === "function") {
+        return Boolean(tryEnhanceSelfForEntity(actor));
       }
-      if (typeof spawnHitSpark === "function") {
-        spawnHitSpark(target.x + target.w * 0.5, target.y + target.h * 0.5, "#38bdf8", 8);
+      if (typeof tryEnhanceSelf === "function") {
+        tryEnhanceSelf(actor);
+        return true;
+      }
+      return false;
+
+    case "elementalist":
+      if (typeof castSelectedElementMagic === "function") {
+        return Boolean(castSelectedElementMagic(actor));
+      }
+      return false;
+
+    case "summoner":
+      if (typeof trySummonCloneForRole === "function") {
+        return Boolean(trySummonCloneForRole(actor.role));
+      }
+      if (typeof trySummonClone === "function") {
+        trySummonClone(actor);
+        return true;
+      }
+      return false;
+
+    case "trapper":
+      if (typeof tryPlaceTrapForEntity === "function") {
+        return Boolean(tryPlaceTrapForEntity(actor, nowMs));
+      }
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+function cycleTraitModeForEntity(actor) {
+  if (!actor) return false;
+  if ((actor.stocks || 0) <= 0 || (actor.stun || 0) > 0 || actor.frozen || actor.burnedOut) {
+    return false;
+  }
+  if (actor.charKey === "elementalist" && typeof cycleElementMagic === "function") {
+    cycleElementMagic(actor);
+    return true;
+  }
+  if (actor.charKey === "trapper" && typeof cycleTrapMode === "function") {
+    cycleTrapMode(actor);
+    return true;
+  }
+  return false;
+}
+
+(function bindTraitAndModeKeyOverrides() {
+  if (window.__traitAndModeKeyOverridesInstalled) return;
+  window.__traitAndModeKeyOverridesInstalled = true;
+
+  window.addEventListener("keydown", (e) => {
+    if (!e || !e.code) return;
+    if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+
+    const me = (typeof players !== "undefined" && players && typeof myRole !== "undefined") ? players[myRole] : null;
+    if (!me || !me.active || me.spectator) return;
+
+    if (e.code === "KeyI") {
+      if (cycleTraitModeForEntity(me)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
       }
       return;
     }
 
-    if (target.charKey === "hammer" && typeof handleHammerIncomingHit === "function") {
-      handleHammerIncomingHit(target, !!meta.wasSmash, !!meta.wasLight, performance.now());
-    }
-
-    target.percent = Math.min(999, (target.percent || 0) + (dmg || 8));
-
-    if (effect === "freeze") {
-      target.frozen = true;
-      target.stun = Math.max(target.stun || 0, 55);
-      target.smashCharging = false;
-      target.smashPendingStop = false;
-    } else if (effect === "trap_stun_2s") {
-      target.stun = Math.max(target.stun || 0, 120);
-      target.smashCharging = false;
-      target.smashPendingStop = false;
-    } else if (effect === "burn") {
-      burnDebuffs.push({
-        targetRole,
-        dmgPerTick: 4,
-        ticksLeft: 3,
-        tickTimer: 0
-      });
-    } else if ((basePower || 0) > 0) {
-      target.stun = Math.max(target.stun || 0, 14);
-    }
-
-    const dir = hitDir >= 0 ? 1 : -1;
-    if ((basePower || 0) > 0) {
-      target.smashCharging = false;
-      target.smashPendingStop = false;
-      target.smashChargeRatio = 0;
-      target.knockbackLockFrames = 10;
-
-      const scale = 1 + (target.percent || 0) / 65;
-      const power = (basePower || 0) * scale * 0.9;
-      const isHorizontal = meta.isHorizontal !== false;
-
-      if (isHorizontal) {
-        target.vx = dir * Math.max(7.5, power * 1.25);
-        target.vy = -Math.max(1.8, Math.min(7.5, power * 0.25));
-      } else {
-        target.vx = dir * Math.max(3.5, power * 0.5);
-        target.vy = -Math.max(4.5, power * (upAngleMult || 0.75));
+    if (e.code === "KeyK" && hasTraitOnKeyK(me)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      me.smashCharging = false;
+      me.smashPendingStop = false;
+      me.smashChargeRatio = 0;
+      if (!e.repeat) {
+        executeTraitForEntity(me, performance.now());
       }
-      target.onGround = false;
     }
+  }, true);
 
+  window.addEventListener("keyup", (e) => {
+    if (!e || !e.code) return;
+    const me = (typeof players !== "undefined" && players && typeof myRole !== "undefined") ? players[myRole] : null;
+    if (!me || !me.active || me.spectator) return;
+
+    if (e.code === "KeyK" && hasTraitOnKeyK(me)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      me.smashCharging = false;
+      me.smashPendingStop = false;
+      me.smashChargeRatio = 0;
+    }
+  }, true);
+})();
+
+window.sendHitFromActorToClone = function sendHitFromActorToClone(
+  attackerRole,
+  ownerRole,
+  dmg,
+  basePower,
+  hitDir,
+  effect = null,
+  upAngleMult = 0.62,
+  hitMeta = {}
+) {
+  const cl = clones[ownerRole];
+  if (!cl || !cl.active) return;
+
+  const attacker = players[attackerRole];
+  if (attacker && !hitMeta.fromClone && !hitMeta.wasUlt && typeof addUltimateGauge === "function" && !isUltimatesDisabled()) {
+    addUltimateGauge(attacker, typeof ULTIMATE_HIT_GAIN !== "undefined" ? ULTIMATE_HIT_GAIN : 25);
+  }
+  if (attacker && !hitMeta.fromClone) {
+    if (attacker.charKey === "elementalist") {
+      const maxMp = typeof MAX_MP !== "undefined" ? MAX_MP : 100;
+      attacker.mp = Math.min(maxMp, (attacker.mp || 0) + 5);
+    }
+    if (attacker.charKey === "guardian" && hitMeta.wasLight && (attacker.invincibleTimer || 0) <= 0) {
+      const reqHits = typeof GUARDIAN_INVINCIBLE_HITS !== "undefined" ? GUARDIAN_INVINCIBLE_HITS : 5;
+      const invFrames = typeof GUARDIAN_INVINCIBLE_FRAMES !== "undefined" ? GUARDIAN_INVINCIBLE_FRAMES : 180;
+      attacker.guardianHits = (attacker.guardianHits || 0) + 1;
+      if (attacker.guardianHits >= reqHits) {
+        attacker.guardianHits = 0;
+        attacker.invincibleTimer = Math.max(attacker.invincibleTimer || 0, invFrames);
+        if (typeof spawnHitSpark === "function") {
+          spawnHitSpark(attacker.x + attacker.w * 0.5, attacker.y + attacker.h * 0.5, "#38bdf8", 14);
+        }
+        if (attacker.role === myRole && !isPracticeMode && typeof sendMyState === "function") {
+          sendMyState(attacker, true);
+        }
+      }
+    }
+    if (attacker.charKey === "hammer" && hitMeta.wasSmash && typeof handleHammerHitProgress === "function") {
+      handleHammerHitProgress(attacker, !!hitMeta.wasCrit);
+      if (attacker.role === myRole && !isPracticeMode && typeof sendMyState === "function") {
+        sendMyState(attacker, true);
+      }
+    }
+  }
+
+  if (typeof applyHitToCloneByOwner === "function") {
+    applyHitToCloneByOwner(ownerRole, dmg, basePower, hitDir, effect, upAngleMult, hitMeta);
+  }
+
+  if (!isPracticeMode && ws && ws.readyState === WebSocket.OPEN) {
+    safeWsSend({
+      type: "clone_hit",
+      attackerRole,
+      ownerRole,
+      dmg,
+      basePower,
+      hitDir,
+      effect,
+      upAngleMult,
+      hitMeta,
+      clone: clones[ownerRole] || null
+    });
+  }
+};
+
+window.sendHitFromActorToTarget = function sendHitFromActorToTarget(
+  attackerRole,
+  targetRole,
+  dmg,
+  basePower,
+  hitDir,
+  effect = null,
+  upAngleMult = 0.65,
+  meta = {}
+) {
+  const maxP = getMaxBattlePlayersCount();
+  if (targetRole < 1 || targetRole > maxP || isRoleSpectating(targetRole)) return;
+  const target = players[targetRole];
+  if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) return;
+  if ((target.invincibleTimer || 0) > 0) return;
+
+  const attacker = (attackerRole >= 1 && attackerRole <= maxP) ? players[attackerRole] : null;
+  let finalDmg = dmg;
+  let finalBasePower = basePower;
+  const finalMeta = Object.assign({}, meta);
+
+  if (attacker && !finalMeta.fromClone) {
+    if (!finalMeta.wasUlt && typeof addUltimateGauge === "function" && !isUltimatesDisabled()) {
+      addUltimateGauge(attacker, typeof ULTIMATE_HIT_GAIN !== "undefined" ? ULTIMATE_HIT_GAIN : Math.max(8, (dmg || 8) * 2.5));
+    }
+    if (attacker.charKey === "elementalist") {
+      const maxMp = typeof MAX_MP !== "undefined" ? MAX_MP : 100;
+      attacker.mp = Math.min(maxMp, (attacker.mp || 0) + 5);
+    }
+    if (attacker.charKey === "guardian" && finalMeta.wasLight && (attacker.invincibleTimer || 0) <= 0) {
+      const reqHits = typeof GUARDIAN_INVINCIBLE_HITS !== "undefined" ? GUARDIAN_INVINCIBLE_HITS : 5;
+      const invFrames = typeof GUARDIAN_INVINCIBLE_FRAMES !== "undefined" ? GUARDIAN_INVINCIBLE_FRAMES : 180;
+      attacker.guardianHits = (attacker.guardianHits || 0) + 1;
+      if (attacker.guardianHits >= reqHits) {
+        attacker.guardianHits = 0;
+        attacker.invincibleTimer = Math.max(attacker.invincibleTimer || 0, invFrames);
+        if (typeof spawnHitSpark === "function") {
+          spawnHitSpark(attacker.x + attacker.w * 0.5, attacker.y + attacker.h * 0.5, "#38bdf8", 14);
+        }
+        if (attacker.role === myRole && !isPracticeMode && typeof sendMyState === "function") {
+          sendMyState(attacker, true);
+        }
+      }
+    }
+    if (attacker.charKey === "hammer" && finalMeta.wasSmash) {
+      const isCritNow = Boolean(
+        finalMeta.wasCrit ||
+        attacker.critActive ||
+        (typeof isHammerCritState === "function" && isHammerCritState(attacker, performance.now()))
+      );
+      if (isCritNow) {
+        const bonusDmg = typeof HAMMER_CRIT_BONUS_DMG !== "undefined" ? HAMMER_CRIT_BONUS_DMG : 40;
+        finalDmg = (finalDmg || 0) + bonusDmg;
+        finalBasePower = Math.max(finalBasePower || 0, 15.5);
+        finalMeta.wasCrit = true;
+        finalMeta.pierceGuard = true;
+      }
+      if (typeof handleHammerHitProgress === "function") {
+        handleHammerHitProgress(attacker, isCritNow);
+      }
+      if (attacker.role === myRole && !isPracticeMode && typeof sendMyState === "function") {
+        sendMyState(attacker, true);
+      }
+    }
+  }
+
+  if (typeof addUltimateGauge === "function" && !isUltimatesDisabled()) {
+    addUltimateGauge(target, Math.max(6, (finalDmg || 8) * 1.8));
+  }
+
+  if (target.shielding && !finalMeta.pierceGuard) {
+    target.shieldHp = Math.max(0, (target.shieldHp || 100) - (finalDmg || 8) * 1.6);
+    if (target.shieldHp <= 0 && typeof triggerBurnout === "function") {
+      triggerBurnout(target);
+    }
     if (typeof spawnHitSpark === "function") {
-      spawnHitSpark(target.x + target.w * 0.5, target.y + target.h * 0.5, "#facc15", 10);
+      spawnHitSpark(target.x + target.w * 0.5, target.y + target.h * 0.5, "#38bdf8", 8);
     }
+    return;
+  }
 
-    if (!isPracticeMode && ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({
-        type: "hit",
-        attackerRole,
-        targetRole,
-        dmg,
-        basePower,
-        hitDir: dir,
-        effect,
-        upAngleMult,
-        meta
-      }));
+  if (target.frozen && !finalMeta.wasLight && effect !== "freeze") {
+    finalBasePower = (finalBasePower || 8) * 1.25;
+  }
+
+  if (target.charKey === "hammer" && typeof handleHammerIncomingHit === "function") {
+    handleHammerIncomingHit(target, !!finalMeta.wasSmash, !!finalMeta.wasLight, performance.now());
+  }
+
+  target.percent = Math.min(999, (target.percent || 0) + (finalDmg || 8));
+
+  if (effect === "freeze") {
+    target.frozen = true;
+    target.stun = Math.max(target.stun || 0, 55);
+    target.smashCharging = false;
+    target.smashPendingStop = false;
+  } else if (effect === "trap_stun_2s") {
+    target.stun = Math.max(target.stun || 0, 120);
+    target.smashCharging = false;
+    target.smashPendingStop = false;
+  } else if (effect === "burn") {
+    burnDebuffs.push({
+      targetRole,
+      dmgPerTick: 4,
+      ticksLeft: 3,
+      tickTimer: 0
+    });
+  } else if ((finalBasePower || 0) > 0) {
+    target.stun = Math.max(target.stun || 0, 14);
+  }
+
+  const dir = hitDir >= 0 ? 1 : -1;
+  if ((finalBasePower || 0) > 0) {
+    target.smashCharging = false;
+    target.smashPendingStop = false;
+    target.smashChargeRatio = 0;
+    target.knockbackLockFrames = 10;
+
+    const scale = 1 + (target.percent || 0) / 65;
+    const power = (finalBasePower || 0) * scale * 0.9;
+    const isHorizontal = finalMeta.isHorizontal !== false;
+
+    if (isHorizontal) {
+      target.vx = dir * Math.max(7.5, power * 1.25);
+      target.vy = -Math.max(1.8, Math.min(7.5, power * 0.25));
+    } else {
+      target.vx = dir * Math.max(3.5, power * 0.5);
+      target.vy = -Math.max(4.5, power * (upAngleMult || 0.75));
     }
-  };
-}
+    target.onGround = false;
+  }
+
+  if (typeof spawnHitSpark === "function") {
+    spawnHitSpark(target.x + target.w * 0.5, target.y + target.h * 0.5, finalMeta.wasCrit ? "#fb923c" : "#facc15", finalMeta.wasCrit ? 16 : 10);
+  }
+
+  if (!isPracticeMode && ws && ws.readyState === WebSocket.OPEN) {
+    safeWsSend({
+      type: "hit",
+      attackerRole,
+      targetRole,
+      dmg: finalDmg,
+      basePower: finalBasePower,
+      hitDir: dir,
+      effect,
+      upAngleMult,
+      meta: finalMeta
+    });
+  }
+};
 
 function buildSmashWsUrl(roomName) {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
@@ -856,13 +1087,6 @@ function bindAuthUiEvents() {
     });
 }
 
-function safeWsSend(payload) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  try {
-    ws.send(typeof payload === "string" ? payload : JSON.stringify(payload));
-  } catch (_) {}
-}
-
 function sendHelloPacket() {
   if (isPracticeMode || !ws || ws.readyState !== WebSocket.OPEN) return;
   const serverRoom = getServerRoomId();
@@ -1271,6 +1495,18 @@ function handleServerSocketMessage(data) {
       const r = Number(data.role);
       if (r > 0 && !isRoleSpectating(r) && data.clone) {
         clones[r] = data.clone;
+      }
+      break;
+    }
+
+    case "clone_hit": {
+      const ownerRole = Number(data.ownerRole);
+      if (ownerRole > 0) {
+        if (data.clone) {
+          clones[ownerRole] = data.clone;
+        } else {
+          delete clones[ownerRole];
+        }
       }
       break;
     }
@@ -2018,6 +2254,15 @@ function canUseStandardSmash(p) {
 
 function executeAttackForEntity(actor, isSmash, chargeRatio = 0, dirInput = null, nowMs = performance.now()) {
   if (!actor) return;
+  if (hasTraitOnKeyK(actor) && isSmash) {
+    executeTraitForEntity(actor, nowMs);
+    return;
+  }
+
+  const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS && (CHAR_SPECS[actor.charKey] || CHAR_SPECS.fighter))
+    ? (CHAR_SPECS[actor.charKey] || CHAR_SPECS.fighter)
+    : null;
+
   let atkDir = "side";
   if (!isSmash && dirInput === "up") {
     atkDir = "up";
@@ -2028,13 +2273,20 @@ function executeAttackForEntity(actor, isSmash, chargeRatio = 0, dirInput = null
     atkDir = "side";
   }
 
+  const isHammerCrit = Boolean(
+    actor.charKey === "hammer" &&
+    isSmash &&
+    typeof isHammerCritState === "function" &&
+    isHammerCritState(actor, nowMs)
+  );
+
   actor.atkDir = atkDir;
   actor.atkType = isSmash ? "smash" : "light";
   actor.atkTimer = isSmash ? 18 : 11;
-  actor.cooldown = isSmash ? 24 : 13;
+  actor.cooldown = isSmash
+    ? ((spec && spec.smashCooldown) || 24)
+    : ((spec && spec.lightCooldown) || 13);
   actor.hasHit = false;
-
-  const isHammerCrit = actor.charKey === "hammer" && isSmash && typeof isHammerCritState === "function" && isHammerCritState(actor, nowMs);
   actor.critActive = isHammerCrit;
 
   if (actor.charKey === "mage" && !isSmash && atkDir === "side") {
@@ -2054,16 +2306,19 @@ function executeAttackForEntity(actor, isSmash, chargeRatio = 0, dirInput = null
     };
     beams.push(beamObj);
     if (!isPracticeMode && ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "beam", beam: beamObj }));
+      safeWsSend({ type: "beam", beam: beamObj });
     }
   }
 
-  if (actor.role === myRole && !isPracticeMode && typeof sendMyState === "function") sendMyState(actor, true);
+  if (actor.role === myRole && !isPracticeMode && typeof sendMyState === "function") {
+    sendMyState(actor, true);
+  }
 }
 
 function updateProjectilesAndBeams(dtScale) {
   const maxP = getMaxBattlePlayersCount();
   const cw = canvas ? canvas.width : 1080;
+
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const pr = projectiles[i];
     const prevX = pr.x;
@@ -2077,7 +2332,9 @@ function updateProjectilesAndBeams(dtScale) {
       : false;
 
     if (pr.life <= 0 || pr.x < -100 || pr.x > cw + 100 || blocked) {
-      if (typeof spawnHitSpark === "function") spawnHitSpark(pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, pr.mode === "fire" ? "#fb923c" : "#7dd3fc", 6);
+      if (typeof spawnHitSpark === "function") {
+        spawnHitSpark(pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, pr.mode === "fire" ? "#fb923c" : "#7dd3fc", 6);
+      }
       projectiles.splice(i, 1);
       continue;
     }
@@ -2116,14 +2373,28 @@ function updateProjectilesAndBeams(dtScale) {
       beams.splice(i, 1);
       continue;
     }
-
     if (bm.mode === "heal") continue;
+
     const clipped = typeof getClippedBeamRect === "function" ? getClippedBeamRect(bm) : bm;
-    const dmg = bm.mode === "ult_beam" ? (bm.dmg || 28) : 10;
-    const power = bm.mode === "ult_beam" ? (bm.basePower || 18.5) : 9.5;
-    const upMult = bm.upAngleMult !== undefined ? bm.upAngleMult : 0.62;
+    let dmg = 10;
+    let power = 9.5;
+    let effect = null;
+    let upMult = bm.upAngleMult !== undefined ? bm.upAngleMult : 0.62;
     const pierce = !!bm.pierceGuard;
-    const wasUlt = !!bm.wasUlt;
+    const wasUlt = bm.mode === "ult_beam" || !!bm.wasUlt;
+
+    if (bm.mode === "ult_beam") {
+      dmg = bm.dmg || 65;
+      power = bm.basePower || 14.0;
+    } else if (bm.mode === "fire") {
+      dmg = 14;
+      power = 10.5;
+      effect = "burn";
+    } else if (bm.mode === "ice") {
+      dmg = 10;
+      power = 6.5;
+      effect = "freeze";
+    }
 
     for (let r = 1; r <= maxP; r++) {
       if (r === bm.ownerRole || isSameTeam(bm.ownerRole, r) || isRoleSpectating(r)) continue;
@@ -2133,14 +2404,15 @@ function updateProjectilesAndBeams(dtScale) {
       if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) continue;
       if (typeof rectsOverlap === "function" && rectsOverlap(clipped, target)) {
         bm.hitRoles.push(r);
-        sendHitFromActorToTarget(bm.ownerRole, r, dmg, power, bm.dir || 1, null, upMult, {
+        sendHitFromActorToTarget(bm.ownerRole, r, dmg, power, bm.dir || 1, effect, upMult, {
           pierceGuard: pierce,
           wasUlt
         });
       }
     }
+
     if (typeof checkHitEnemyClonesByBoxForActor === "function") {
-      checkHitEnemyClonesByBoxForActor(bm.ownerRole, clipped, dmg, power, bm.dir || 1, null, upMult, bm.hitCloneOwners, null, null, true, {
+      checkHitEnemyClonesByBoxForActor(bm.ownerRole, clipped, dmg, power, bm.dir || 1, effect, upMult, bm.hitCloneOwners, null, null, true, {
         pierceGuard: pierce,
         wasUlt
       });
@@ -2148,8 +2420,68 @@ function updateProjectilesAndBeams(dtScale) {
   }
 
   for (let i = ringEffects.length - 1; i >= 0; i--) {
-    ringEffects[i].life -= dtScale;
-    if (ringEffects[i].life <= 0) ringEffects.splice(i, 1);
+    const rg = ringEffects[i];
+    rg.life -= dtScale;
+    const maxLife = rg.maxLife || 24;
+    const progress = 1 - Math.max(0, rg.life / maxLife);
+    const curRadius = Math.max(12, (rg.maxRadius || 150) * progress);
+
+    const canApplyRing = !isPublicLobbyRoom() && phase === "playing" && !(isPracticeMode && isPracticeStopped) &&
+      ((rg.ownerRole === myRole && !isSpectator) || (isPracticeMode && rg.ownerRole === 2));
+
+    if (canApplyRing) {
+      rg.hasHitRoles = rg.hasHitRoles || [];
+      for (let r = 1; r <= maxP; r++) {
+        if (r === rg.ownerRole || isSameTeam(rg.ownerRole, r) || isRoleSpectating(r)) continue;
+        if (rg.hasHitRoles.includes(r)) continue;
+        const target = players[r];
+        if (!target || !target.active || target.spectator || (target.stocks || 0) <= 0) continue;
+
+        const closestX = Math.max(target.x, Math.min(rg.cx, target.x + target.w));
+        const closestY = Math.max(target.y, Math.min(rg.cy, target.y + target.h));
+        if (Math.hypot(closestX - rg.cx, closestY - rg.cy) <= curRadius) {
+          rg.hasHitRoles.push(r);
+          const hitDir = ((target.x + target.w * 0.5) >= rg.cx) ? 1 : -1;
+          sendHitFromActorToTarget(
+            rg.ownerRole,
+            r,
+            rg.dmg || 25,
+            rg.basePower || 12.0,
+            hitDir,
+            null,
+            0.72,
+            { wasSmash: true, pierceGuard: true }
+          );
+        }
+      }
+
+      if (typeof checkHitEnemyClonesByBoxForActor === "function") {
+        const ringBox = {
+          x: rg.cx - curRadius,
+          y: rg.cy - curRadius,
+          w: curRadius * 2,
+          h: curRadius * 2
+        };
+        checkHitEnemyClonesByBoxForActor(
+          rg.ownerRole,
+          ringBox,
+          rg.dmg || 25,
+          rg.basePower || 12.0,
+          1,
+          null,
+          0.72,
+          rg.hitCloneOwners || [],
+          null,
+          null,
+          true,
+          { wasSmash: true, pierceGuard: true }
+        );
+      }
+    }
+
+    if (rg.life <= 0) {
+      ringEffects.splice(i, 1);
+    }
   }
 }
 
@@ -2249,7 +2581,7 @@ function broadcastGameOver(info) {
   if (gameOverSent) return;
   gameOverSent = true;
   if (!isPracticeMode && ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(Object.assign({ type: "gameover", info }, info)));
+    safeWsSend(Object.assign({ type: "gameover", info }, info));
   }
   finishGame(info);
 }
@@ -2399,7 +2731,7 @@ function setMode(nextMode, broadcast = true) {
   if (modeSelectEl) modeSelectEl.value = gameMode;
   updateLoopUI();
   if (broadcast && !isPracticeMode && !isPublicLobbyRoom() && !isRankedRoom() && ws && ws.readyState === WebSocket.OPEN && myRole !== 0) {
-    ws.send(JSON.stringify({ type: "mode", mode: gameMode }));
+    safeWsSend({ type: "mode", mode: gameMode });
   }
 }
 
@@ -2417,7 +2749,7 @@ function setStage(nextStageKey, broadcast = true) {
   }
   updateLoopUI();
   if (broadcast && !isPracticeMode && !isPublicLobbyRoom() && !isRankedRoom() && ws && ws.readyState === WebSocket.OPEN && myRole !== 0) {
-    ws.send(JSON.stringify({ type: "stage", stageKey: currentStageKey }));
+    safeWsSend({ type: "stage", stageKey: currentStageKey });
   }
 }
 
@@ -2914,7 +3246,7 @@ window.addEventListener("keydown", (e) => {
     const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[me.charKey]) ? CHAR_SPECS[me.charKey] : { jumpPower: -11 };
     const canJump = typeof canJumpDuringSmashState === "function" ? canJumpDuringSmashState(me) : !me.smashCharging;
     if (canJump && !me.frozen && !me.burnedOut && !me.shielding && me.jumps > 0) {
-      me.vy = (spec.jumpPower || -11) * 1.15;
+      me.vy = spec.jumpPower || -11;
       me.jumps--;
       me.onGround = false;
       if (typeof sendMyState === "function") sendMyState(me, true);
@@ -2932,6 +3264,10 @@ window.addEventListener("keydown", (e) => {
   }
 
   if (firstPress && (code === "KeyK" || code === "KeyX")) {
+    if (code === "KeyK" && hasTraitOnKeyK(me)) {
+      executeTraitForEntity(me, performance.now());
+      return;
+    }
     if (canUseStandardSmash(me) && !me.smashCharging && !me.smashPendingStop) {
       const now = performance.now();
       if (typeof canStartSmashChargeNow === "function" && canStartSmashChargeNow(me)) {
@@ -2972,6 +3308,13 @@ window.addEventListener("keyup", (e) => {
   if (myRole < 1 || myRole > maxP) return;
   const me = players[myRole];
   if (!me || me.spectator) return;
+
+  if (code === "KeyK" && hasTraitOnKeyK(me)) {
+    me.smashCharging = false;
+    me.smashPendingStop = false;
+    me.smashChargeRatio = 0;
+    return;
+  }
 
   if (code === "KeyK" || code === "KeyX") {
     me.smashPendingStop = false;
@@ -3292,7 +3635,7 @@ function bindUiEvents() {
       if (readyRoles.has(myRole)) readyRoles.delete(myRole);
       else readyRoles.add(myRole);
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "ready_state", role: myRole, ready: readyRoles.has(myRole) }));
+        safeWsSend({ type: "ready_state", role: myRole, ready: readyRoles.has(myRole) });
       }
       checkAllReadyAndStartCountdown();
     });
