@@ -111,7 +111,6 @@ let seenPeerRoles = new Set();
 let ghostFilterActive = false;
 let entryBlockedByHost = false;
 
-// 今後のアプデで他箇所と名前が重なっても SyntaxError で止まらないよう globalThis に集約
 if (typeof globalThis.fixedHostThisPc === "undefined") {
   try {
     globalThis.fixedHostThisPc = localStorage.getItem("smash_host_locked") === "1";
@@ -447,7 +446,6 @@ function getAuthApiUrl() {
   return `${contextRoot}/api/auth`;
 }
 
-// 名前入力欄を廃止し、ゲート画面にログイン／新規登録UIを配置する
 function mountAuthGateScreen() {
   const hostContainer = nameGateOverlayEl
     ? (nameGateOverlayEl.querySelector(".name-gate-card, .gate-card, .modal-card") || nameGateOverlayEl)
@@ -552,7 +550,6 @@ function mountAuthGateScreen() {
     document.head.appendChild(styleEl);
   }
 
-  // 既存の「プレイヤー名入力」要素があれば隠してログイン・新規登録フォームに置き換える
   for (const child of Array.from(hostContainer.children)) {
     if (child.id !== "gate-auth-box") {
       child.style.display = "none";
@@ -984,8 +981,15 @@ function applyRemotePlayerState(roleNum, st) {
   if (typeof st.jumps === "number" && Number.isFinite(st.jumps)) target.jumps = st.jumps;
   if (typeof st.onGround === "boolean") target.onGround = st.onGround;
   if (typeof st.percent === "number" && Number.isFinite(st.percent)) target.percent = st.percent;
-  if (typeof st.stocks === "number" && Number.isFinite(st.stocks)) target.stocks = Math.max(0, st.stocks);
-  if (typeof st.active === "boolean") target.active = st.active;
+  if (typeof st.stocks === "number" && Number.isFinite(st.stocks)) {
+    target.stocks = Math.max(0, st.stocks);
+  }
+  if (typeof st.active === "boolean") {
+    target.active = st.active && (target.stocks > 0 || phase !== "playing");
+  }
+  if (phase === "playing" && target.stocks <= 0) {
+    target.active = false;
+  }
   target.spectator = false;
   if (typeof st.charKey === "string") target.charKey = st.charKey;
   if (typeof st.atkTimer === "number" && Number.isFinite(st.atkTimer)) target.atkTimer = st.atkTimer;
@@ -1012,6 +1016,10 @@ function applyRemotePlayerState(roleNum, st) {
   if (typeof st.color === "string") target.color = sanitizeColorHex(st.color, roleNum);
   if (typeof st.rating === "number" && Number.isFinite(st.rating)) target.rating = st.rating;
   if (typeof st.title === "string") target.title = st.title;
+
+  if (phase === "playing") {
+    checkMatchEndCondition();
+  }
 }
 
 function handleServerSocketMessage(data) {
@@ -1065,6 +1073,36 @@ function handleServerSocketMessage(data) {
       break;
     }
 
+    case "room_state": {
+      if (isPracticeMode || isPublicLobbyRoom() || isRankedRoom()) break;
+      if (typeof data.stageKey === "string" && data.stageKey && data.stageKey !== currentStageKey) {
+        setStage(data.stageKey, false);
+      }
+      if (typeof data.mode === "string" && data.mode && data.mode !== gameMode) {
+        setMode(data.mode, false);
+      }
+      if (Array.isArray(data.readyRoles)) {
+        readyRoles = new Set(
+          data.readyRoles
+            .map(Number)
+            .filter(r => Number.isInteger(r) && r >= 1 && r <= maxP && !isRoleSpectating(r))
+        );
+      }
+      if (typeof data.phase === "string" && data.phase) {
+        if (data.phase === "playing" && phase !== "playing" && !data.matchFinished) {
+          beginActualMatch();
+        } else if (data.phase === "countdown" && phase !== "playing" && phase !== "countdown") {
+          startTenSecondCountdown();
+        } else if ((data.phase === "map_select" || data.phase === "char_select") && phase !== "playing") {
+          phase = data.phase;
+        }
+      }
+      syncActivePlayersFromRoles();
+      updateLoopUI();
+      updatePassphraseUI();
+      break;
+    }
+
     case "leave": {
       const leftRole = Number(data.role);
       if (leftRole > 0) {
@@ -1079,6 +1117,7 @@ function handleServerSocketMessage(data) {
         if (leftRole >= 1 && leftRole <= maxP && players[leftRole]) {
           players[leftRole].active = false;
           players[leftRole].spectator = false;
+          players[leftRole].stocks = 0;
         }
         if (!wasSpec && phase === "playing" && (matchStartedAt <= 0 || performance.now() - matchStartedAt >= 1500)) {
           if (isRankedRoom() && typeof activeRankedPair !== "undefined" && activeRankedPair && !gameOverSent) {
@@ -1086,11 +1125,15 @@ function handleServerSocketMessage(data) {
             if (pairRoles.includes(myRole) && pairRoles.includes(leftRole)) {
               broadcastGameOver({ type: "player", winnerRole: myRole, reason: "opponent_left" });
             }
+          } else {
+            checkMatchEndCondition();
           }
-          checkMatchEndCondition();
         }
       }
       syncActivePlayersFromRoles();
+      if (phase !== "playing") {
+        positionPlayersAtSpawn();
+      }
       updatePassphraseUI();
       updateLoopUI();
       break;
@@ -1556,11 +1599,12 @@ function resetPlayersForNewMatch() {
 
 function positionPlayersAtSpawn() {
   const st = getCurrentStage();
+  const cw = (typeof canvas !== "undefined" && canvas && canvas.width) ? canvas.width : 1080;
   const fallbackSpawns = [
-    { x: 320, y: 120, facing: 1 },
-    { x: 700, y: 120, facing: -1 },
-    { x: 460, y: 120, facing: 1 },
-    { x: 580, y: 120, facing: -1 }
+    { x: Math.round(cw * 0.24), y: 120, facing: 1 },
+    { x: Math.round(cw * 0.72), y: 120, facing: -1 },
+    { x: Math.round(cw * 0.40), y: 120, facing: 1 },
+    { x: Math.round(cw * 0.58), y: 120, facing: -1 }
   ];
   const spawns = Array.isArray(st?.spawns) && st.spawns.length > 0
     ? st.spawns
@@ -1575,7 +1619,7 @@ function positionPlayersAtSpawn() {
     const rawSp = (st?.spawns && !Array.isArray(st.spawns) && st.spawns[r])
       ? st.spawns[r]
       : spawns[idx % spawns.length];
-    const fb = fallbackSpawns[idx % fallbackSpawns.length];
+    const fb = fallbackSpawns[(r - 1) % fallbackSpawns.length] || fallbackSpawns[idx % fallbackSpawns.length];
     const sp = (rawSp && typeof rawSp.x === "number" && typeof rawSp.y === "number")
       ? rawSp
       : fb;
@@ -2173,7 +2217,7 @@ function broadcastGameOver(info) {
   if (gameOverSent) return;
   gameOverSent = true;
   if (!isPracticeMode && ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: "gameover", info }));
+    ws.send(JSON.stringify(Object.assign({ type: "gameover", info }, info)));
   }
   finishGame(info);
 }
