@@ -2914,7 +2914,7 @@ window.addEventListener("keydown", (e) => {
     const spec = (typeof CHAR_SPECS !== "undefined" && CHAR_SPECS[me.charKey]) ? CHAR_SPECS[me.charKey] : { jumpPower: -11 };
     const canJump = typeof canJumpDuringSmashState === "function" ? canJumpDuringSmashState(me) : !me.smashCharging;
     if (canJump && !me.frozen && !me.burnedOut && !me.shielding && me.jumps > 0) {
-      me.vy = spec.jumpPower || -11;
+      me.vy = (spec.jumpPower || -11) * 1.15;
       me.jumps--;
       me.onGround = false;
       if (typeof sendMyState === "function") sendMyState(me, true);
