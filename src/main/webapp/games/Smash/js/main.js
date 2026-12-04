@@ -1,10 +1,10 @@
 const canvas = document.getElementById("game");
 const ctx = canvas ? canvas.getContext("2d") : null;
 
-// 名前入力ゲート（#name-gate-overlay）
+// 認証ゲート（#name-gate-overlay：ログイン・新規登録画面）
 const nameGateOverlayEl = document.getElementById("name-gate-overlay");
-const gateNameInputEl = document.getElementById("gate-name-input");
-const gateEnterBtnEl = document.getElementById("gate-enter-btn");
+let gateNameInputEl = document.getElementById("gate-name-input");
+let gateEnterBtnEl = document.getElementById("gate-enter-btn");
 
 // 上部バー・プロフィール・モード切替
 const inlineNameInputEl = document.getElementById("inline-name-input");
@@ -94,6 +94,7 @@ let currentPassphrase = "";
 let myName = loadSavedNickname();
 let myColor = loadSavedColor();
 let loggedInUsername = "";
+let authCheckedOnce = false;
 let isPracticeMode = false;
 let isPracticeStopped = false;
 let isPracticeReady = false;
@@ -446,6 +447,169 @@ function getAuthApiUrl() {
   return `${contextRoot}/api/auth`;
 }
 
+// 名前入力欄を廃止し、ゲート画面にログイン／新規登録UIを配置する
+function mountAuthGateScreen() {
+  const hostContainer = nameGateOverlayEl
+    ? (nameGateOverlayEl.querySelector(".name-gate-card, .gate-card, .modal-card") || nameGateOverlayEl)
+    : null;
+  if (!hostContainer) return;
+
+  if (!document.getElementById("gate-auth-style")) {
+    const styleEl = document.createElement("style");
+    styleEl.id = "gate-auth-style";
+    styleEl.textContent = `
+      #gate-auth-box {
+        width: 100%;
+        max-width: 380px;
+        margin: 0 auto;
+        padding: 24px 22px;
+        border-radius: 16px;
+        background: rgba(15, 23, 42, 0.96);
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+        color: #f8fafc;
+        box-sizing: border-box;
+        text-align: left;
+      }
+      #gate-auth-box .gate-auth-brand {
+        text-align: center;
+        font-size: 20px;
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        margin-bottom: 6px;
+        color: #7dd3fc;
+      }
+      #gate-auth-box .gate-auth-sub {
+        text-align: center;
+        font-size: 12px;
+        color: #94a3b8;
+        margin-bottom: 16px;
+      }
+      #gate-auth-box .gate-auth-tabs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-bottom: 14px;
+      }
+      #gate-auth-box .gate-tab-btn {
+        padding: 9px 10px;
+        border-radius: 10px;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: rgba(30, 41, 59, 0.75);
+        color: #cbd5e1;
+        font-weight: 700;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      #gate-auth-box .gate-tab-btn.active {
+        background: linear-gradient(135deg, #3b82f6, #6366f1);
+        color: #ffffff;
+        border-color: transparent;
+      }
+      #gate-auth-box .gate-field {
+        margin-bottom: 12px;
+      }
+      #gate-auth-box label {
+        display: block;
+        font-size: 12px;
+        color: #cbd5e1;
+        margin-bottom: 5px;
+      }
+      #gate-auth-box input {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: rgba(2, 6, 23, 0.85);
+        color: #f8fafc;
+        font-size: 14px;
+        box-sizing: border-box;
+      }
+      #gate-auth-box .gate-submit-btn {
+        width: 100%;
+        padding: 11px 14px;
+        border: none;
+        border-radius: 10px;
+        background: linear-gradient(135deg, #3b82f6, #6366f1);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+        margin-top: 4px;
+      }
+      #gate-auth-box .gate-submit-btn:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+      #gate-auth-box .gate-error {
+        min-height: 18px;
+        margin-top: 10px;
+        font-size: 12px;
+        color: #f87171;
+        text-align: center;
+      }
+    `;
+    document.head.appendChild(styleEl);
+  }
+
+  // 既存の「プレイヤー名入力」要素があれば隠してログイン・新規登録フォームに置き換える
+  for (const child of Array.from(hostContainer.children)) {
+    if (child.id !== "gate-auth-box") {
+      child.style.display = "none";
+    }
+  }
+
+  let box = document.getElementById("gate-auth-box");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "gate-auth-box";
+    box.innerHTML = `
+      <div class="gate-auth-brand">SMASH ARENA</div>
+      <div class="gate-auth-sub">アカウントを作成またはログインして入室してください</div>
+      <div class="gate-auth-tabs">
+        <button type="button" class="gate-tab-btn active" id="gate-tab-login">ログイン</button>
+        <button type="button" class="gate-tab-btn" id="gate-tab-register">新規登録</button>
+      </div>
+      <div class="gate-field">
+        <label for="gate-auth-username">ユーザー名</label>
+        <input type="text" id="gate-auth-username" autocomplete="username" placeholder="ユーザー名を入力" maxlength="32" />
+      </div>
+      <div class="gate-field">
+        <label for="gate-auth-password">パスワード</label>
+        <input type="password" id="gate-auth-password" autocomplete="current-password" placeholder="パスワードを入力" />
+      </div>
+      <button type="button" class="gate-submit-btn" id="gate-auth-submit">ログイン</button>
+      <div class="gate-error" id="gate-auth-error"></div>
+    `;
+    hostContainer.appendChild(box);
+  }
+
+  gateNameInputEl = null;
+  gateEnterBtnEl = null;
+}
+
+function showAuthGateIfRequired() {
+  mountAuthGateScreen();
+  if (!nameGateOverlayEl) return;
+
+  if (!loggedInUsername) {
+    hasEnteredLobby = false;
+    nameGateOverlayEl.classList.remove("hidden");
+    nameGateOverlayEl.style.display = "flex";
+    const userInput = document.getElementById("gate-auth-username");
+    if (userInput && document.activeElement !== userInput) {
+      setTimeout(() => {
+        try { userInput.focus(); } catch (_) {}
+      }, 20);
+    }
+  } else {
+    nameGateOverlayEl.classList.add("hidden");
+    nameGateOverlayEl.style.display = "none";
+  }
+  updatePassphraseUI();
+  updateLoopUI();
+}
+
 function applyLoggedInAccount(username) {
   loggedInUsername = (username || "").trim().slice(0, 32);
   const badgeEl = document.getElementById("auth-status-badge");
@@ -461,7 +625,6 @@ function applyLoggedInAccount(username) {
       inlineNameInputEl.readOnly = true;
     }
     if (saveInlineNameBtnEl) saveInlineNameBtnEl.disabled = true;
-    if (gateNameInputEl) gateNameInputEl.value = myName;
 
     if (badgeEl) badgeEl.textContent = `ログイン中: ${loggedInUsername}`;
     if (logoutBtn) logoutBtn.classList.remove("hidden");
@@ -477,16 +640,29 @@ function applyLoggedInAccount(username) {
     if (typeof syncMyRankedProfile === "function") syncMyRankedProfile();
     else if (typeof sendProfileSync === "function") sendProfileSync();
     if (typeof updateRankedQueueUI === "function") updateRankedQueueUI();
+
+    showAuthGateIfRequired();
+    enterArenaFromGate();
   } else {
+    hasEnteredLobby = false;
+    if (ws && ws.readyState <= WebSocket.OPEN) {
+      try { ws.close(); } catch (_) {}
+    }
     if (inlineNameInputEl) inlineNameInputEl.readOnly = false;
     if (saveInlineNameBtnEl) saveInlineNameBtnEl.disabled = false;
-    if (badgeEl) badgeEl.textContent = "未ログイン（ゲスト）";
+    if (badgeEl) badgeEl.textContent = "未ログイン（アカウント必須）";
     if (logoutBtn) logoutBtn.classList.add("hidden");
-    if (openBtn) openBtn.textContent = "🔐 ログイン / 登録";
+    if (openBtn) openBtn.textContent = "🔐 ログイン / 新規登録";
+
+    if (authCheckedOnce) {
+      showAuthGateIfRequired();
+    }
   }
 }
 
 function bindAuthUiEvents() {
+  mountAuthGateScreen();
+
   let mode = "login";
   const modal = document.getElementById("auth-modal");
   const titleEl = document.getElementById("auth-modal-title");
@@ -500,18 +676,112 @@ function bindAuthUiEvents() {
   const openBtn = document.getElementById("open-auth-btn");
   const logoutBtn = document.getElementById("auth-logout-btn");
 
+  const gateTabLogin = document.getElementById("gate-tab-login");
+  const gateTabRegister = document.getElementById("gate-tab-register");
+  const gateUserInput = document.getElementById("gate-auth-username");
+  const gatePassInput = document.getElementById("gate-auth-password");
+  const gateSubmitBtn = document.getElementById("gate-auth-submit");
+  const gateErrorEl = document.getElementById("gate-auth-error");
+
   function setAuthMode(nextMode) {
     mode = nextMode;
     if (errorEl) errorEl.textContent = "";
+    if (gateErrorEl) gateErrorEl.textContent = "";
     if (titleEl) titleEl.textContent = mode === "register" ? "新規登録" : "ログイン";
     if (submitBtn) submitBtn.textContent = mode === "register" ? "登録してログイン" : "ログイン";
+    if (gateSubmitBtn) gateSubmitBtn.textContent = mode === "register" ? "新規登録して入室" : "ログインして入室";
+    if (gatePassInput) {
+      gatePassInput.setAttribute("autocomplete", mode === "register" ? "new-password" : "current-password");
+    }
+    if (gateTabLogin) gateTabLogin.classList.toggle("active", mode === "login");
+    if (gateTabRegister) gateTabRegister.classList.toggle("active", mode === "register");
   }
 
-  if (openBtn && modal) {
+  async function submitAuthForm(targetMode, rawUsername, rawPassword, targetErrorEl, targetPassEl, onSuccessClose) {
+    if (targetErrorEl) targetErrorEl.textContent = "";
+    const username = (rawUsername || "").trim();
+    const password = rawPassword || "";
+
+    if (!username) {
+      if (targetErrorEl) targetErrorEl.textContent = "ユーザー名を入力してください。";
+      return;
+    }
+    if (!password) {
+      if (targetErrorEl) targetErrorEl.textContent = "パスワードを入力してください。";
+      return;
+    }
+
+    if (gateSubmitBtn) gateSubmitBtn.disabled = true;
+    if (submitBtn) submitBtn.disabled = true;
+
+    try {
+      const res = await fetch(getAuthApiUrl(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: targetMode, username, password })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        if (targetErrorEl) {
+          targetErrorEl.textContent = data.message || (targetMode === "register" ? "新規登録に失敗しました。" : "ログインに失敗しました。");
+        }
+        return;
+      }
+      if (targetPassEl) targetPassEl.value = "";
+      if (typeof onSuccessClose === "function") onSuccessClose();
+      applyLoggedInAccount(data.username || username);
+    } catch (_) {
+      if (targetErrorEl) targetErrorEl.textContent = "通信エラーが発生しました。";
+    } finally {
+      if (gateSubmitBtn) gateSubmitBtn.disabled = false;
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  if (gateTabLogin) gateTabLogin.addEventListener("click", () => setAuthMode("login"));
+  if (gateTabRegister) gateTabRegister.addEventListener("click", () => setAuthMode("register"));
+
+  if (gateSubmitBtn) {
+    gateSubmitBtn.addEventListener("click", () => {
+      submitAuthForm(
+        mode,
+        gateUserInput ? gateUserInput.value : "",
+        gatePassInput ? gatePassInput.value : "",
+        gateErrorEl,
+        gatePassInput,
+        null
+      );
+    });
+  }
+
+  const handleGateEnterKey = (e) => {
+    if (e.code === "Enter" || e.key === "Enter") {
+      e.preventDefault();
+      submitAuthForm(
+        mode,
+        gateUserInput ? gateUserInput.value : "",
+        gatePassInput ? gatePassInput.value : "",
+        gateErrorEl,
+        gatePassInput,
+        null
+      );
+    }
+  };
+  if (gateUserInput) gateUserInput.addEventListener("keydown", handleGateEnterKey);
+  if (gatePassInput) gatePassInput.addEventListener("keydown", handleGateEnterKey);
+
+  if (openBtn) {
     openBtn.addEventListener("click", () => {
-      setAuthMode("login");
-      modal.classList.remove("hidden");
-      if (userInput) userInput.focus();
+      if (!loggedInUsername) {
+        setAuthMode("login");
+        showAuthGateIfRequired();
+        return;
+      }
+      if (modal) {
+        setAuthMode("login");
+        modal.classList.remove("hidden");
+        if (userInput) userInput.focus();
+      }
     });
   }
 
@@ -526,28 +796,17 @@ function bindAuthUiEvents() {
   if (tabRegister) tabRegister.addEventListener("click", () => setAuthMode("register"));
 
   if (submitBtn) {
-    submitBtn.addEventListener("click", async () => {
-      if (errorEl) errorEl.textContent = "";
-      const username = userInput ? userInput.value.trim() : "";
-      const password = passInput ? passInput.value : "";
-
-      try {
-        const res = await fetch(getAuthApiUrl(), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: mode, username, password })
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          if (errorEl) errorEl.textContent = data.message || "認証に失敗しました。";
-          return;
+    submitBtn.addEventListener("click", () => {
+      submitAuthForm(
+        mode,
+        userInput ? userInput.value : "",
+        passInput ? passInput.value : "",
+        errorEl,
+        passInput,
+        () => {
+          if (modal) modal.classList.add("hidden");
         }
-        applyLoggedInAccount(data.username);
-        if (passInput) passInput.value = "";
-        if (modal) modal.classList.add("hidden");
-      } catch (_) {
-        if (errorEl) errorEl.textContent = "通信エラーが発生しました。";
-      }
+      );
     });
   }
 
@@ -560,20 +819,28 @@ function bindAuthUiEvents() {
           body: JSON.stringify({ action: "logout" })
         });
       } catch (_) {}
+      setAuthMode("login");
       applyLoggedInAccount("");
     });
   }
 
+  setAuthMode("login");
+  showAuthGateIfRequired();
+
   fetch(getAuthApiUrl())
     .then(r => r.json())
     .then(data => {
+      authCheckedOnce = true;
       if (data && data.loggedIn && data.username) {
         applyLoggedInAccount(data.username);
       } else {
         applyLoggedInAccount("");
       }
     })
-    .catch(() => applyLoggedInAccount(""));
+    .catch(() => {
+      authCheckedOnce = true;
+      applyLoggedInAccount("");
+    });
 }
 
 function safeWsSend(payload) {
@@ -1124,6 +1391,10 @@ function handleServerSocketMessage(data) {
 
 if (typeof connectToPassphrase !== "function") {
   window.connectToPassphrase = function connectToPassphrase(phrase, resetState = true) {
+    if (!loggedInUsername) {
+      showAuthGateIfRequired();
+      return;
+    }
     const cleanPhrase = sanitizePassphrase(phrase);
     currentPassphrase = cleanPhrase;
     isPracticeMode = false;
@@ -2075,8 +2346,10 @@ function setStage(nextStageKey, broadcast = true) {
 }
 
 function updatePassphraseUI() {
+  const activeSession = hasEnteredLobby && Boolean(loggedInUsername);
+
   if (chatSidebarEl) {
-    chatSidebarEl.classList.toggle("hidden", !hasEnteredLobby);
+    chatSidebarEl.classList.toggle("hidden", !activeSession);
   }
   if (chatSidebarSubEl) {
     if (isPracticeMode) chatSidebarSubEl.textContent = "練習場";
@@ -2086,13 +2359,13 @@ function updatePassphraseUI() {
   }
 
   if (rankedQueueRowEl) {
-    rankedQueueRowEl.classList.toggle("hidden", !hasEnteredLobby || !isRankedRoom());
+    rankedQueueRowEl.classList.toggle("hidden", !activeSession || !isRankedRoom());
   }
   if (practiceControlRowEl) {
-    practiceControlRowEl.classList.toggle("hidden", !hasEnteredLobby || !isPracticeMode);
+    practiceControlRowEl.classList.toggle("hidden", !activeSession || !isPracticeMode);
   }
   if (practiceBotRowEl) {
-    practiceBotRowEl.classList.toggle("hidden", !hasEnteredLobby || !isPracticeMode);
+    practiceBotRowEl.classList.toggle("hidden", !activeSession || !isPracticeMode);
   }
   if (practiceStopBtnEl) {
     practiceStopBtnEl.textContent = isPracticeStopped ? "⏸ ストップ中" : "⏸ ストップ";
@@ -2110,7 +2383,7 @@ function updatePassphraseUI() {
 }
 
 function updateLoopUI() {
-  const showBattleControls = hasEnteredLobby && !isPublicLobbyRoom() && !entryBlockedByHost && !isRoomFullBlocked;
+  const showBattleControls = hasEnteredLobby && Boolean(loggedInUsername) && !isPublicLobbyRoom() && !entryBlockedByHost && !isRoomFullBlocked;
   const locked = isFixedHostLocked();
 
   if (colorRowEl) {
@@ -2151,6 +2424,10 @@ function updateLoopUI() {
 }
 
 function startPracticeMode() {
+  if (!loggedInUsername) {
+    showAuthGateIfRequired();
+    return;
+  }
   clearTimers();
   isPracticeMode = true;
   isPracticeStopped = false;
@@ -2206,6 +2483,10 @@ function resetPracticeMatch() {
 }
 
 function enterLobbyMode() {
+  if (!loggedInUsername) {
+    showAuthGateIfRequired();
+    return;
+  }
   isPracticeMode = false;
   isPracticeStopped = false;
   isPracticeReady = false;
@@ -2216,6 +2497,10 @@ function enterLobbyMode() {
 }
 
 function enterRankedMode() {
+  if (!loggedInUsername) {
+    showAuthGateIfRequired();
+    return;
+  }
   isPracticeMode = false;
   isPracticeStopped = false;
   isPracticeReady = false;
@@ -2523,7 +2808,7 @@ function loop(nowMs = performance.now()) {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (!hasEnteredLobby) return;
+  if (!hasEnteredLobby || !loggedInUsername) return;
   if (document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
 
   const code = e.code;
@@ -2595,7 +2880,7 @@ window.addEventListener("keyup", (e) => {
   keys[code] = false;
 
   const maxP = getMaxBattlePlayersCount();
-  if (!hasEnteredLobby || phase !== "playing" || isSpectator || isRoleSpectating(myRole)) return;
+  if (!hasEnteredLobby || !loggedInUsername || phase !== "playing" || isSpectator || isRoleSpectating(myRole)) return;
   if (myRole < 1 || myRole > maxP) return;
   const me = players[myRole];
   if (!me || me.spectator) return;
@@ -2718,10 +3003,12 @@ function populateBotLevelSelect() {
 }
 
 function enterArenaFromGate() {
-  const typedName = (gateNameInputEl ? gateNameInputEl.value : "").trim().slice(0, 14);
-  myName = loggedInUsername
-    ? sanitizePlayerName(loggedInUsername, myRole || 1)
-    : (typedName || myName || "Player");
+  if (!loggedInUsername) {
+    showAuthGateIfRequired();
+    return;
+  }
+
+  myName = sanitizePlayerName(loggedInUsername, myRole || 1);
   saveNicknameToStorage(myName);
 
   if (inlineNameInputEl) inlineNameInputEl.value = myName;
@@ -2744,22 +3031,17 @@ function enterArenaFromGate() {
 }
 
 function applyInlineNicknameChange() {
-  if (loggedInUsername) {
-    myName = sanitizePlayerName(loggedInUsername, myRole || 1);
-    saveNicknameToStorage(myName);
-    if (inlineNameInputEl) inlineNameInputEl.value = myName;
-    if (gateNameInputEl) gateNameInputEl.value = myName;
+  if (!loggedInUsername) {
+    showAuthGateIfRequired();
     return;
   }
-  const maxP = getMaxBattlePlayersCount();
-  const nextName = (inlineNameInputEl ? inlineNameInputEl.value : "").trim().slice(0, 14);
-  myName = nextName || "Player";
+  myName = sanitizePlayerName(loggedInUsername, myRole || 1);
   saveNicknameToStorage(myName);
   if (inlineNameInputEl) inlineNameInputEl.value = myName;
-  if (gateNameInputEl) gateNameInputEl.value = myName;
 
+  const maxP = getMaxBattlePlayersCount();
   if (myRole >= 1 && myRole <= maxP && players[myRole]) {
-    players[myRole].name = sanitizePlayerName(myName, myRole);
+    players[myRole].name = myName;
   }
   if (typeof syncMyRankedProfile === "function") syncMyRankedProfile();
   else if (typeof sendProfileSync === "function") sendProfileSync();
@@ -2768,18 +3050,6 @@ function applyInlineNicknameChange() {
 
 function bindUiEvents() {
   const defaultRating = typeof DEFAULT_RATING !== "undefined" ? DEFAULT_RATING : 1500;
-
-  if (gateEnterBtnEl) {
-    gateEnterBtnEl.addEventListener("click", enterArenaFromGate);
-  }
-  if (gateNameInputEl) {
-    gateNameInputEl.addEventListener("keydown", (e) => {
-      if (e.code === "Enter" || e.key === "Enter") {
-        e.preventDefault();
-        enterArenaFromGate();
-      }
-    });
-  }
 
   if (saveInlineNameBtnEl) {
     saveInlineNameBtnEl.addEventListener("click", applyInlineNicknameChange);
@@ -2841,6 +3111,10 @@ function bindUiEvents() {
 
   if (rankedQueueToggleBtnEl) {
     rankedQueueToggleBtnEl.addEventListener("click", () => {
+      if (!loggedInUsername) {
+        showAuthGateIfRequired();
+        return;
+      }
       if (!isRankedRoom() || phase === "playing" || phase === "countdown" || myRole === 0) return;
       if (typeof isInRankedQueue !== "undefined" && !isInRankedQueue) {
         isInRankedQueue = true;
@@ -2953,7 +3227,6 @@ function init() {
     canvas.height = 600;
   }
   if (inlineNameInputEl) inlineNameInputEl.value = myName;
-  if (gateNameInputEl) gateNameInputEl.value = myName;
 
   renderColorPalette();
   populateCharSelects();
