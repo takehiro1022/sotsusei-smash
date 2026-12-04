@@ -1121,9 +1121,12 @@ function handleServerSocketMessage(data) {
         }
         if (!wasSpec && phase === "playing" && (matchStartedAt <= 0 || performance.now() - matchStartedAt >= 1500)) {
           if (isRankedRoom() && typeof activeRankedPair !== "undefined" && activeRankedPair && !gameOverSent) {
-            const pairRoles = [Number(activeRankedPair.a), Number(activeRankedPair.b)].filter(Boolean);
-            if (pairRoles.includes(myRole) && pairRoles.includes(leftRole)) {
-              broadcastGameOver({ type: "player", winnerRole: myRole, reason: "opponent_left" });
+            const a = Number(activeRankedPair.a);
+            const b = Number(activeRankedPair.b);
+            const iAmInMatch = myRole === a || myRole === b;
+            const opponentLeft = (myRole === a && leftRole === b) || (myRole === b && leftRole === a);
+            if (iAmInMatch && opponentLeft) {
+              broadcastGameOver({ type: "player", winnerRole: myRole, loserRole: leftRole, reason: "opponent_left" });
             }
           } else {
             checkMatchEndCondition();
@@ -1470,12 +1473,20 @@ if (typeof connectToPassphrase !== "function") {
 
     try {
       const wsUrl = buildSmashWsUrl(getServerRoomId());
-      if (ws && ws.readyState <= WebSocket.OPEN) {
-        try { ws.close(); } catch (_) {}
+      if (ws) {
+        if (ws._pingTimer) clearInterval(ws._pingTimer);
+        if (ws.readyState <= WebSocket.OPEN) {
+          try { ws.close(); } catch (_) {}
+        }
       }
       const nextWs = new WebSocket(wsUrl);
       nextWs.addEventListener("open", () => {
         sendHelloPacket();
+        nextWs._pingTimer = setInterval(() => {
+          if (nextWs.readyState === WebSocket.OPEN) {
+            try { nextWs.send('{"type":"ping"}'); } catch (_) {}
+          }
+        }, 15000);
       });
       nextWs.addEventListener("message", (ev) => {
         try {
@@ -1484,21 +1495,25 @@ if (typeof connectToPassphrase !== "function") {
         } catch (_) {}
       });
       nextWs.addEventListener("close", () => {
+        if (nextWs._pingTimer) clearInterval(nextWs._pingTimer);
         if (ws === nextWs) {
           myRole = 0;
           activeRoles = [];
           syncActivePlayersFromRoles();
           updatePassphraseUI();
           updateLoopUI();
+          if (hasEnteredLobby && loggedInUsername && !isPracticeMode) {
+            setTimeout(() => {
+              if (ws === nextWs && !isPracticeMode) {
+                connectToPassphrase(currentPassphrase, false);
+              }
+            }, 1500);
+          }
         }
       });
-      nextWs.addEventListener("error", () => {
-        // WebSocketサーバー未起動・未接続でもローカル画面遷移は維持する
-      });
+      nextWs.addEventListener("error", () => {});
       ws = nextWs;
-    } catch (_) {
-      // WebSocket生成失敗時もUI切替は継続
-    }
+    } catch (_) {}
 
     updatePassphraseUI();
     updateLoopUI();
@@ -2191,6 +2206,19 @@ function checkMatchEndCondition() {
     return;
   }
 
+  if (isRankedRoom()) {
+    const pairRoles = getRankedMatchRoles();
+    if (pairRoles.length < 2) return;
+    const livePair = pairRoles.filter(r => {
+      const p = players[r];
+      return p && p.active && !p.spectator && (p.stocks || 0) > 0;
+    });
+    if (livePair.length === 1) {
+      broadcastGameOver({ type: "player", winnerRole: livePair[0] });
+    }
+    return;
+  }
+
   const participants = getParticipantRoles().filter(r => isCombatSlotRole(r) && !isRoleSpectating(r));
   if (participants.length < 2) {
     return;
@@ -2215,6 +2243,7 @@ function checkMatchEndCondition() {
 
 function broadcastGameOver(info) {
   if (gameOverSent) return;
+  if (isRankedRoom() && (isSpectator || isRoleSpectating(myRole))) return;
   gameOverSent = true;
   if (!isPracticeMode && ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(Object.assign({ type: "gameover", info }, info)));
@@ -2226,7 +2255,7 @@ function finishGame(info) {
   clearTimers();
   phase = "gameover";
   const finalInfo = Object.assign({}, info);
-  if (isRankedRoom() && !isPracticeMode && typeof applyRankedResultDelta === "function") {
+  if (isRankedRoom() && !isPracticeMode && !isSpectator && !isRoleSpectating(myRole) && typeof applyRankedResultDelta === "function") {
     const rr = applyRankedResultDelta(finalInfo);
     if (rr) finalInfo.rankedResult = rr;
   }
