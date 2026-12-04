@@ -80,11 +80,11 @@ const SAFE_COLOR_CHOICES = (typeof PLAYER_COLOR_CHOICES !== "undefined" && Array
 const CHAT_HISTORY_STORAGE_PREFIX = "smash_chat_history_v1:";
 const TRAIT_CHARS_USING_K = new Set(["enhancer", "elementalist", "summoner", "trapper"]);
 
-const DEFAULT_RATING = typeof window.DEFAULT_RATING !== "undefined" ? window.DEFAULT_RATING : 1500;
-const RANKED_ROOM_ID = typeof window.RANKED_ROOM_ID !== "undefined" ? window.RANKED_ROOM_ID : "__ranked_room__";
-const MAX_RANKED_ROOM_PLAYERS = typeof window.MAX_RANKED_ROOM_PLAYERS !== "undefined" ? window.MAX_RANKED_ROOM_PLAYERS : 20;
-const RANKED_STAGE_KEYS = typeof window.RANKED_STAGE_KEYS !== "undefined"
-  ? window.RANKED_STAGE_KEYS
+const DEFAULT_RATING = typeof globalThis.DEFAULT_RATING !== "undefined" ? globalThis.DEFAULT_RATING : 1500;
+const RANKED_ROOM_ID = typeof globalThis.RANKED_ROOM_ID !== "undefined" ? globalThis.RANKED_ROOM_ID : "__ranked_room__";
+const MAX_RANKED_ROOM_PLAYERS = typeof globalThis.MAX_RANKED_ROOM_PLAYERS !== "undefined" ? globalThis.MAX_RANKED_ROOM_PLAYERS : 20;
+const RANKED_STAGE_KEYS = typeof globalThis.RANKED_STAGE_KEYS !== "undefined"
+  ? globalThis.RANKED_STAGE_KEYS
   : ["battlefield", "omega"];
 
 function normalizeBotLevel(raw) {
@@ -109,20 +109,19 @@ let isPracticeReady = false;
 let botLevel = loadSavedBotLevel();
 let botCharKey = "fighter";
 
-let myRating = typeof window.myRating === "number" ? window.myRating : DEFAULT_RATING;
-let myPeakRating = typeof window.myPeakRating === "number" ? window.myPeakRating : myRating;
-let myStats = (typeof window.myStats === "object" && window.myStats)
-  ? window.myStats
-  : { wins: 0, losses: 0 };
-let equippedTitle = typeof window.equippedTitle === "string" ? window.equippedTitle : "rookie";
-let unlockedTitles = Array.isArray(window.unlockedTitles) ? window.unlockedTitles.slice() : ["rookie"];
+// 他スクリプト（js/rating.js 等）と共有する状態は globalThis 経由で安全に初期化・参照する
+if (typeof globalThis.myRating !== "number") globalThis.myRating = DEFAULT_RATING;
+if (typeof globalThis.myPeakRating !== "number") globalThis.myPeakRating = globalThis.myRating;
+if (!globalThis.myStats || typeof globalThis.myStats !== "object") globalThis.myStats = { wins: 0, losses: 0 };
+if (typeof globalThis.equippedTitle !== "string") globalThis.equippedTitle = "rookie";
+if (!Array.isArray(globalThis.unlockedTitles)) globalThis.unlockedTitles = ["rookie"];
 
-let isInRankedQueue = false;
-let rankedQueuedSinceMs = 0;
-let activeRankedPair = null;
-let lastRankedOpponentRole = 0;
-const rankedQueueEntries = {};
-const rankedRosterProfiles = {};
+if (typeof globalThis.isInRankedQueue !== "boolean") globalThis.isInRankedQueue = false;
+if (typeof globalThis.rankedQueuedSinceMs !== "number") globalThis.rankedQueuedSinceMs = 0;
+if (typeof globalThis.activeRankedPair === "undefined") globalThis.activeRankedPair = null;
+if (typeof globalThis.lastRankedOpponentRole !== "number") globalThis.lastRankedOpponentRole = 0;
+if (!globalThis.rankedQueueEntries || typeof globalThis.rankedQueueEntries !== "object") globalThis.rankedQueueEntries = {};
+if (!globalThis.rankedRosterProfiles || typeof globalThis.rankedRosterProfiles !== "object") globalThis.rankedRosterProfiles = {};
 
 let phase = "map_select"; // "map_select" | "char_select" | "countdown" | "playing" | "gameover"
 let gameMode = "ffa";
@@ -214,10 +213,10 @@ function isSpectatorRole(role) {
   if (!Number.isInteger(r) || r <= 0) return true;
   if (spectatorRoles.has(r)) return true;
   if (isRankedRoom()) {
-    if (!activeRankedPair || !activeRankedPair.a || !activeRankedPair.b) {
+    if (!globalThis.activeRankedPair || !globalThis.activeRankedPair.a || !globalThis.activeRankedPair.b) {
       return true;
     }
-    return r !== Number(activeRankedPair.a) && r !== Number(activeRankedPair.b);
+    return r !== Number(globalThis.activeRankedPair.a) && r !== Number(globalThis.activeRankedPair.b);
   }
   const p = (typeof players !== "undefined" && players && players[r]) ? players[r] : null;
   if (p && p.spectator) return true;
@@ -392,7 +391,6 @@ function announceModeSwitch(actorRole, charKey, nextMode, broadcastToPeers = tru
     expiresAt: performance.now() + 2000
   };
 
-  // チャット欄にもシステム通知として残す（自分・相手とも確認可能）
   renderChatMessageDom({
     sender: "SYSTEM",
     color: info.color,
@@ -1248,8 +1246,8 @@ function sendHelloPacket() {
     room: serverRoom,
     name: sanitizePlayerName(myName, myRole || 1),
     color: sanitizeColorHex(myColor, myRole || 1),
-    rating: myRating,
-    title: equippedTitle,
+    rating: globalThis.myRating,
+    title: globalThis.equippedTitle,
     charKey: selectedChar,
     stageKey: currentStageKey,
     mode: gameMode,
@@ -1265,8 +1263,8 @@ window.sendProfileSync = function sendProfileSync() {
     role: myRole,
     name: sanitizePlayerName(myName, myRole),
     color: sanitizeColorHex(myColor, myRole),
-    rating: myRating,
-    title: equippedTitle
+    rating: globalThis.myRating,
+    title: globalThis.equippedTitle
   });
 };
 
@@ -1418,7 +1416,7 @@ function handleServerSocketMessage(data) {
       if (myRole > maxP) {
         spectatorRoles.add(myRole);
         isSpectator = true;
-      } else if (myRole > 0 && isRankedRoom() && (!activeRankedPair || !activeRankedPair.a || !activeRankedPair.b)) {
+      } else if (myRole > 0 && isRankedRoom() && (!globalThis.activeRankedPair || !globalThis.activeRankedPair.a || !globalThis.activeRankedPair.b)) {
         isSpectator = true;
       }
       if (myRole >= 1 && myRole <= maxP && players[myRole]) {
@@ -1426,8 +1424,8 @@ function handleServerSocketMessage(data) {
         players[myRole].color = sanitizeColorHex(myColor, myRole);
         players[myRole].charKey = selectedChar;
         players[myRole].spectator = isSpectator;
-        players[myRole].rating = myRating;
-        players[myRole].title = equippedTitle;
+        players[myRole].rating = globalThis.myRating;
+        players[myRole].title = globalThis.equippedTitle;
       }
       if (!activeRoles.includes(myRole) && myRole > 0) {
         activeRoles = [...activeRoles, myRole].sort((a, b) => a - b);
@@ -1496,15 +1494,15 @@ function handleServerSocketMessage(data) {
         readyRoles.delete(leftRole);
         spectatorRoles.delete(leftRole);
         activeRoles = activeRoles.filter(r => r !== leftRole);
-        delete rankedQueueEntries[leftRole];
+        delete globalThis.rankedQueueEntries[leftRole];
         if (leftRole >= 1 && leftRole <= maxP && players[leftRole]) {
           players[leftRole].active = false;
           players[leftRole].spectator = false;
           players[leftRole].stocks = 0;
         }
         if (!wasSpec && phase === "playing" && (matchStartedAt <= 0 || performance.now() - matchStartedAt >= 1500)) {
-          if (isRankedRoom() && activeRankedPair && !gameOverSent) {
-            const pairRoles = [Number(activeRankedPair.a), Number(activeRankedPair.b)].filter(Boolean);
+          if (isRankedRoom() && globalThis.activeRankedPair && !gameOverSent) {
+            const pairRoles = [Number(globalThis.activeRankedPair.a), Number(globalThis.activeRankedPair.b)].filter(Boolean);
             if (pairRoles.includes(myRole) && pairRoles.includes(leftRole)) {
               broadcastGameOver({ type: "player", winnerRole: myRole, reason: "opponent_left" });
             }
@@ -1546,8 +1544,8 @@ function handleServerSocketMessage(data) {
         }
       }
       if (r > 0) {
-        const prev = rankedRosterProfiles[r] || {};
-        rankedRosterProfiles[r] = {
+        const prev = globalThis.rankedRosterProfiles[r] || {};
+        globalThis.rankedRosterProfiles[r] = {
           role: r,
           name: typeof data.name === "string" ? sanitizePlayerName(data.name, r) : (prev.name || `Player${r}`),
           rating: typeof data.rating === "number" ? data.rating : (prev.rating || DEFAULT_RATING),
@@ -1556,7 +1554,7 @@ function handleServerSocketMessage(data) {
       }
       if (data.type === "hello" && myRole > 0) {
         sendProfileSync();
-        if (isRankedRoom() && isInRankedQueue) {
+        if (isRankedRoom() && globalThis.isInRankedQueue) {
           broadcastRankedQueueState();
         }
         if (isHost()) sendLoopStateSync();
@@ -1774,14 +1772,14 @@ function handleServerSocketMessage(data) {
       const isLoserMe = !isWinnerMe && ((curName && data.loserName === curName) || (myRole > 0 && Number(data.loserRole) === myRole));
 
       if (isWinnerMe && typeof data.winnerRating === "number") {
-        myRating = data.winnerRating;
-        myPeakRating = Math.max(myPeakRating, myRating);
-        if (typeof data.winnerWins === "number") myStats.wins = data.winnerWins;
+        globalThis.myRating = data.winnerRating;
+        globalThis.myPeakRating = Math.max(globalThis.myPeakRating, globalThis.myRating);
+        if (typeof data.winnerWins === "number") globalThis.myStats.wins = data.winnerWins;
         saveRatingAndTitles();
         updateRatingBadge();
       } else if (isLoserMe && typeof data.loserRating === "number") {
-        myRating = data.loserRating;
-        if (typeof data.loserLosses === "number") myStats.losses = data.loserLosses;
+        globalThis.myRating = data.loserRating;
+        if (typeof data.loserLosses === "number") globalThis.myStats.losses = data.loserLosses;
         saveRatingAndTitles();
         updateRatingBadge();
       }
@@ -1789,10 +1787,10 @@ function handleServerSocketMessage(data) {
       if (winnerInfo && winnerInfo.rankedResult) {
         if (isWinnerMe && typeof data.winnerDelta === "number") {
           winnerInfo.rankedResult.delta = data.winnerDelta;
-          winnerInfo.rankedResult.rating = myRating;
+          winnerInfo.rankedResult.rating = globalThis.myRating;
         } else if (isLoserMe && typeof data.loserDelta === "number") {
           winnerInfo.rankedResult.delta = data.loserDelta;
-          winnerInfo.rankedResult.rating = myRating;
+          winnerInfo.rankedResult.rating = globalThis.myRating;
         }
         updateLoopUI();
       }
@@ -1806,10 +1804,10 @@ function handleServerSocketMessage(data) {
       if (data.entry && data.entry.role) {
         const r = Number(data.entry.role);
         if (data.active === false) {
-          delete rankedQueueEntries[r];
+          delete globalThis.rankedQueueEntries[r];
         } else {
-          rankedQueueEntries[r] = data.entry;
-          rankedRosterProfiles[r] = {
+          globalThis.rankedQueueEntries[r] = data.entry;
+          globalThis.rankedRosterProfiles[r] = {
             role: r,
             name: sanitizePlayerName(data.entry.name, r),
             rating: Number(data.entry.rating) || DEFAULT_RATING,
@@ -1826,8 +1824,8 @@ function handleServerSocketMessage(data) {
       if (data.pair) {
         const a = Number(data.pair.a);
         const b = Number(data.pair.b);
-        if (myRole === a && b > 0) lastRankedOpponentRole = b;
-        else if (myRole === b && a > 0) lastRankedOpponentRole = a;
+        if (myRole === a && b > 0) globalThis.lastRankedOpponentRole = b;
+        else if (myRole === b && a > 0) globalThis.lastRankedOpponentRole = a;
         startRankedPairMatch(data.pair);
       }
       break;
@@ -1868,8 +1866,8 @@ if (typeof connectToPassphrase !== "function") {
     }
 
     if (isRankedRoom()) {
-      isInRankedQueue = false;
-      activeRankedPair = null;
+      globalThis.isInRankedQueue = false;
+      globalThis.activeRankedPair = null;
       isSpectator = true;
     }
 
@@ -1979,8 +1977,8 @@ function resetSinglePlayer(p, role) {
     ? `CPU Lv.${botLevel}`
     : ((role === myRole) ? sanitizePlayerName(myName, role) : sanitizePlayerName(p ? p.name : "", role));
   const keepColor = (role === myRole && !isBot) ? sanitizeColorHex(myColor, role) : sanitizeColorHex(p ? p.color : "", role);
-  const keepRating = (role === myRole && !isBot) ? myRating : (p && p.rating ? p.rating : DEFAULT_RATING);
-  const keepTitle = (role === myRole && !isBot) ? equippedTitle : (p && p.title ? p.title : "rookie");
+  const keepRating = (role === myRole && !isBot) ? globalThis.myRating : (p && p.rating ? p.rating : DEFAULT_RATING);
+  const keepTitle = (role === myRole && !isBot) ? globalThis.equippedTitle : (p && p.title ? p.title : "rookie");
   const keepChar = (role === myRole && !isBot) ? selectedChar : (role === 2 && isBot ? botCharKey : (p && p.charKey ? p.charKey : "fighter"));
   const keepActive = p ? p.active : false;
   const keepSpec = p ? !!p.spectator : false;
@@ -2052,9 +2050,9 @@ function positionPlayersAtSpawn() {
 function getParticipantRoles() {
   if (isPracticeMode) return [1, 2];
   if (isRankedRoom()) {
-    if (activeRankedPair && activeRankedPair.a && activeRankedPair.b) {
-      const a = Number(activeRankedPair.a);
-      const b = Number(activeRankedPair.b);
+    if (globalThis.activeRankedPair && globalThis.activeRankedPair.a && globalThis.activeRankedPair.b) {
+      const a = Number(globalThis.activeRankedPair.a);
+      const b = Number(globalThis.activeRankedPair.b);
       return [a, b].filter(r => isCombatSlotRole(r) && !spectatorRoles.has(r));
     }
     return [];
@@ -2068,8 +2066,8 @@ function isRoleSpectating(role) {
 }
 
 function getRankedMatchRoles() {
-  if (!isRankedRoom() || !activeRankedPair) return [];
-  return [Number(activeRankedPair.a), Number(activeRankedPair.b)].filter(r => isCombatSlotRole(r));
+  if (!isRankedRoom() || !globalThis.activeRankedPair) return [];
+  return [Number(globalThis.activeRankedPair.a), Number(globalThis.activeRankedPair.b)].filter(r => isCombatSlotRole(r));
 }
 
 function isHost() {
@@ -2107,32 +2105,32 @@ function getDisplayNameOfRole(role) {
   if (role >= 1 && role <= maxP && players[role] && players[role].name) {
     return sanitizePlayerName(players[role].name, role);
   }
-  if (rankedRosterProfiles[role] && rankedRosterProfiles[role].name) {
-    return sanitizePlayerName(rankedRosterProfiles[role].name, role);
+  if (globalThis.rankedRosterProfiles[role] && globalThis.rankedRosterProfiles[role].name) {
+    return sanitizePlayerName(globalThis.rankedRosterProfiles[role].name, role);
   }
   return `Player${role}`;
 }
 
 function getRatingOfRole(role) {
-  if (role === myRole && !isPracticeMode) return myRating;
+  if (role === myRole && !isPracticeMode) return globalThis.myRating;
   const maxP = getMaxBattlePlayersCount();
   if (role >= 1 && role <= maxP && players[role] && typeof players[role].rating === "number") {
     return players[role].rating;
   }
-  if (rankedRosterProfiles[role] && typeof rankedRosterProfiles[role].rating === "number") {
-    return rankedRosterProfiles[role].rating;
+  if (globalThis.rankedRosterProfiles[role] && typeof globalThis.rankedRosterProfiles[role].rating === "number") {
+    return globalThis.rankedRosterProfiles[role].rating;
   }
   return DEFAULT_RATING;
 }
 
 function getTitleOfRole(role) {
-  if (role === myRole && !isPracticeMode) return equippedTitle;
+  if (role === myRole && !isPracticeMode) return globalThis.equippedTitle;
   const maxP = getMaxBattlePlayersCount();
   if (role >= 1 && role <= maxP && players[role] && typeof TITLE_CATALOG !== "undefined" && TITLE_CATALOG[players[role].title]) {
     return players[role].title;
   }
-  if (rankedRosterProfiles[role] && typeof TITLE_CATALOG !== "undefined" && TITLE_CATALOG[rankedRosterProfiles[role].title]) {
-    return rankedRosterProfiles[role].title;
+  if (globalThis.rankedRosterProfiles[role] && typeof TITLE_CATALOG !== "undefined" && TITLE_CATALOG[globalThis.rankedRosterProfiles[role].title]) {
+    return globalThis.rankedRosterProfiles[role].title;
   }
   return "rookie";
 }
@@ -2355,7 +2353,7 @@ function sendChatMessage() {
     type: "chat",
     sender: sanitizePlayerName(myName, myRole || 1),
     color: sanitizeColorHex(myColor, myRole || 1),
-    title: equippedTitle,
+    title: globalThis.equippedTitle,
     text
   };
 
@@ -2749,7 +2747,7 @@ function finishGame(info) {
         return;
       }
       if (isRankedRoom()) {
-        activeRankedPair = null;
+        globalThis.activeRankedPair = null;
         isSpectator = true;
         phase = "map_select";
         resetPlayersForNewMatch();
@@ -2846,11 +2844,11 @@ function startRankedPairMatch(pair) {
   const b = Number(pair.b);
   if (!isCombatSlotRole(a) || !isCombatSlotRole(b) || a === b) return;
   clearTimers();
-  activeRankedPair = { a, b, stageKey: pair.stageKey || "battlefield" };
-  isInRankedQueue = false;
-  rankedQueuedSinceMs = 0;
-  delete rankedQueueEntries[a];
-  delete rankedQueueEntries[b];
+  globalThis.activeRankedPair = { a, b, stageKey: pair.stageKey || "battlefield" };
+  globalThis.isInRankedQueue = false;
+  globalThis.rankedQueuedSinceMs = 0;
+  delete globalThis.rankedQueueEntries[a];
+  delete globalThis.rankedQueueEntries[b];
   if (pair.stageKey && typeof STAGES !== "undefined" && STAGES[pair.stageKey]) {
     currentStageKey = pair.stageKey;
     if (stageSelectEl) stageSelectEl.value = currentStageKey;
@@ -2977,9 +2975,9 @@ function startPracticeMode() {
   isPracticeMode = true;
   isPracticeStopped = false;
   isPracticeReady = false;
-  isInRankedQueue = false;
-  rankedQueuedSinceMs = 0;
-  activeRankedPair = null;
+  globalThis.isInRankedQueue = false;
+  globalThis.rankedQueuedSinceMs = 0;
+  globalThis.activeRankedPair = null;
   entryBlockedByHost = false;
   isRoomFullBlocked = false;
   isSpectator = false;
@@ -3035,9 +3033,9 @@ function enterLobbyMode() {
   isPracticeMode = false;
   isPracticeStopped = false;
   isPracticeReady = false;
-  isInRankedQueue = false;
-  rankedQueuedSinceMs = 0;
-  activeRankedPair = null;
+  globalThis.isInRankedQueue = false;
+  globalThis.rankedQueuedSinceMs = 0;
+  globalThis.activeRankedPair = null;
   if (typeof connectToPassphrase === "function") connectToPassphrase("", true);
 }
 
@@ -3345,7 +3343,7 @@ function update(dtScale, nowMs) {
       checkMatchEndCondition();
     }
   } else if (phase === "map_select" || phase === "char_select" || phase === "countdown") {
-    if (isRankedRoom() && isInRankedQueue) {
+    if (isRankedRoom() && globalThis.isInRankedQueue) {
       updateRankedQueueUI();
       attemptNearestRatingMatch();
     }
@@ -3628,9 +3626,9 @@ function bindUiEvents() {
   if (titleSelectEl) {
     titleSelectEl.addEventListener("change", () => {
       const nextT = titleSelectEl.value;
-      if (Array.isArray(unlockedTitles) && unlockedTitles.includes(nextT)) {
-        equippedTitle = nextT;
-        syncTitleSelectStyle(titleSelectEl, equippedTitle);
+      if (Array.isArray(globalThis.unlockedTitles) && globalThis.unlockedTitles.includes(nextT)) {
+        globalThis.equippedTitle = nextT;
+        syncTitleSelectStyle(titleSelectEl, globalThis.equippedTitle);
         saveRatingAndTitles();
         syncMyRankedProfile();
         updateRankedQueueUI();
@@ -3676,23 +3674,23 @@ function bindUiEvents() {
         return;
       }
       if (!isRankedRoom() || phase === "playing" || phase === "countdown" || myRole === 0) return;
-      if (!isInRankedQueue) {
-        isInRankedQueue = true;
-        rankedQueuedSinceMs = performance.now();
-        rankedQueueEntries[myRole] = {
+      if (!globalThis.isInRankedQueue) {
+        globalThis.isInRankedQueue = true;
+        globalThis.rankedQueuedSinceMs = performance.now();
+        globalThis.rankedQueueEntries[myRole] = {
           role: myRole,
           name: sanitizePlayerName(myName, myRole),
-          rating: myRating,
-          title: equippedTitle,
+          rating: globalThis.myRating,
+          title: globalThis.equippedTitle,
           queuedAt: performance.now(),
-          lastOpponentRole: lastRankedOpponentRole || 0
+          lastOpponentRole: globalThis.lastRankedOpponentRole || 0
         };
         broadcastRankedQueueState();
         attemptNearestRatingMatch();
       } else {
-        isInRankedQueue = false;
-        rankedQueuedSinceMs = 0;
-        delete rankedQueueEntries[myRole];
+        globalThis.isInRankedQueue = false;
+        globalThis.rankedQueuedSinceMs = 0;
+        delete globalThis.rankedQueueEntries[myRole];
         broadcastRankedQueueState();
       }
       updateRankedQueueUI();
@@ -3790,24 +3788,24 @@ function loadSavedRatingState() {
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (typeof parsed.rating === "number" && Number.isFinite(parsed.rating)) {
-      myRating = Math.round(parsed.rating);
+      globalThis.myRating = Math.round(parsed.rating);
     }
     if (typeof parsed.peakRating === "number" && Number.isFinite(parsed.peakRating)) {
-      myPeakRating = Math.max(myRating, Math.round(parsed.peakRating));
+      globalThis.myPeakRating = Math.max(globalThis.myRating, Math.round(parsed.peakRating));
     } else {
-      myPeakRating = myRating;
+      globalThis.myPeakRating = globalThis.myRating;
     }
     if (parsed.stats && typeof parsed.stats === "object") {
-      myStats = {
+      globalThis.myStats = {
         wins: Number(parsed.stats.wins) || 0,
         losses: Number(parsed.stats.losses) || 0
       };
     }
     if (typeof parsed.equippedTitle === "string") {
-      equippedTitle = parsed.equippedTitle;
+      globalThis.equippedTitle = parsed.equippedTitle;
     }
     if (Array.isArray(parsed.unlockedTitles) && parsed.unlockedTitles.length > 0) {
-      unlockedTitles = [...new Set(["rookie", ...parsed.unlockedTitles])];
+      globalThis.unlockedTitles = [...new Set(["rookie", ...parsed.unlockedTitles])];
     }
   } catch (_) {}
 }
@@ -3816,11 +3814,11 @@ function saveRatingAndTitles() {
   try {
     const suffix = loggedInUsername ? `:${loggedInUsername}` : "";
     const payload = JSON.stringify({
-      rating: myRating,
-      peakRating: myPeakRating,
-      stats: myStats,
-      equippedTitle,
-      unlockedTitles
+      rating: globalThis.myRating,
+      peakRating: globalThis.myPeakRating,
+      stats: globalThis.myStats,
+      equippedTitle: globalThis.equippedTitle,
+      unlockedTitles: globalThis.unlockedTitles
     });
     localStorage.setItem(`smash_ranked_profile_v1${suffix}`, payload);
     localStorage.setItem("smash_ranked_profile_v1", payload);
@@ -3839,22 +3837,22 @@ function getRankTierLabel(rating) {
 
 function updateRatingBadge() {
   if (!ratingBadgeEl) return;
-  const tier = getRankTierLabel(myRating);
-  ratingBadgeEl.textContent = `レート ${Math.round(myRating)} (${tier}) / ${myStats.wins}勝${myStats.losses}敗`;
+  const tier = getRankTierLabel(globalThis.myRating);
+  ratingBadgeEl.textContent = `レート ${Math.round(globalThis.myRating)} (${tier}) / ${globalThis.myStats.wins}勝${globalThis.myStats.losses}敗`;
 }
 
 function syncMyRankedProfile() {
   if (myRole > 0) {
-    rankedRosterProfiles[myRole] = {
+    globalThis.rankedRosterProfiles[myRole] = {
       role: myRole,
       name: sanitizePlayerName(myName, myRole),
-      rating: myRating,
-      title: equippedTitle
+      rating: globalThis.myRating,
+      title: globalThis.equippedTitle
     };
     if (players[myRole]) {
       players[myRole].name = sanitizePlayerName(myName, myRole);
-      players[myRole].rating = myRating;
-      players[myRole].title = equippedTitle;
+      players[myRole].rating = globalThis.myRating;
+      players[myRole].title = globalThis.equippedTitle;
     }
   }
   updateRatingBadge();
@@ -3865,22 +3863,22 @@ function syncMyRankedProfile() {
 
 function broadcastRankedQueueState() {
   if (!isRankedRoom() || myRole <= 0) return;
-  if (isInRankedQueue) {
-    rankedQueueEntries[myRole] = {
+  if (globalThis.isInRankedQueue) {
+    globalThis.rankedQueueEntries[myRole] = {
       role: myRole,
       name: sanitizePlayerName(myName, myRole),
-      rating: myRating,
-      title: equippedTitle,
-      queuedAt: rankedQueuedSinceMs || performance.now(),
-      lastOpponentRole: lastRankedOpponentRole || 0
+      rating: globalThis.myRating,
+      title: globalThis.equippedTitle,
+      queuedAt: globalThis.rankedQueuedSinceMs || performance.now(),
+      lastOpponentRole: globalThis.lastRankedOpponentRole || 0
     };
   } else {
-    delete rankedQueueEntries[myRole];
+    delete globalThis.rankedQueueEntries[myRole];
   }
   safeWsSend({
     type: "ranked_queue",
-    active: isInRankedQueue,
-    entry: rankedQueueEntries[myRole] || { role: myRole }
+    active: globalThis.isInRankedQueue,
+    entry: globalThis.rankedQueueEntries[myRole] || { role: myRole }
   });
 }
 
@@ -3891,28 +3889,28 @@ function getAllowedRatingDiffForWait(waitMs) {
 }
 
 function attemptNearestRatingMatch() {
-  if (!isRankedRoom() || !isInRankedQueue || activeRankedPair || phase === "playing" || phase === "countdown" || myRole <= 0) {
+  if (!isRankedRoom() || !globalThis.isInRankedQueue || globalThis.activeRankedPair || phase === "playing" || phase === "countdown" || myRole <= 0) {
     return;
   }
 
   const now = performance.now();
-  const myEntry = rankedQueueEntries[myRole] || {
+  const myEntry = globalThis.rankedQueueEntries[myRole] || {
     role: myRole,
     name: sanitizePlayerName(myName, myRole),
-    rating: myRating,
-    title: equippedTitle,
-    queuedAt: rankedQueuedSinceMs || now,
-    lastOpponentRole: lastRankedOpponentRole || 0
+    rating: globalThis.myRating,
+    title: globalThis.equippedTitle,
+    queuedAt: globalThis.rankedQueuedSinceMs || now,
+    lastOpponentRole: globalThis.lastRankedOpponentRole || 0
   };
-  rankedQueueEntries[myRole] = myEntry;
+  globalThis.rankedQueueEntries[myRole] = myEntry;
 
-  const candidates = Object.values(rankedQueueEntries)
+  const candidates = Object.values(globalThis.rankedQueueEntries)
     .filter(item => item && Number(item.role) > 0 && Number(item.role) !== myRole && isCombatSlotRole(Number(item.role)))
     .sort((a, b) => Number(a.role) - Number(b.role));
 
   if (candidates.length === 0) return;
 
-  const waitMs = Math.max(0, now - (myEntry.queuedAt || rankedQueuedSinceMs || now));
+  const waitMs = Math.max(0, now - (myEntry.queuedAt || globalThis.rankedQueuedSinceMs || now));
   const maxDiff = getAllowedRatingDiffForWait(waitMs);
 
   let best = null;
@@ -3953,16 +3951,16 @@ function updateRankedQueueUI() {
 
   if (rankedQueueToggleBtnEl) {
     rankedQueueToggleBtnEl.disabled = phase === "playing" || phase === "countdown" || myRole <= 0;
-    rankedQueueToggleBtnEl.classList.toggle("ready-active", isInRankedQueue);
-    rankedQueueToggleBtnEl.textContent = isInRankedQueue ? "✖ キュー解除" : "⚔ レート戦検索";
+    rankedQueueToggleBtnEl.classList.toggle("ready-active", globalThis.isInRankedQueue);
+    rankedQueueToggleBtnEl.textContent = globalThis.isInRankedQueue ? "✖ キュー解除" : "⚔ レート戦検索";
   }
 
-  const queuedList = Object.values(rankedQueueEntries).filter(e => e && Number(e.role) > 0);
+  const queuedList = Object.values(globalThis.rankedQueueEntries).filter(e => e && Number(e.role) > 0);
   if (rankedQueueStatusEl) {
-    if (activeRankedPair) {
-      rankedQueueStatusEl.textContent = `対戦中: P${activeRankedPair.a} vs P${activeRankedPair.b}`;
-    } else if (isInRankedQueue) {
-      const waitSec = Math.max(0, Math.floor((performance.now() - (rankedQueuedSinceMs || performance.now())) / 1000));
+    if (globalThis.activeRankedPair) {
+      rankedQueueStatusEl.textContent = `対戦中: P${globalThis.activeRankedPair.a} vs P${globalThis.activeRankedPair.b}`;
+    } else if (globalThis.isInRankedQueue) {
+      const waitSec = Math.max(0, Math.floor((performance.now() - (globalThis.rankedQueuedSinceMs || performance.now())) / 1000));
       rankedQueueStatusEl.textContent = `マッチング検索中...（待機 ${waitSec}秒 / 待機中 ${queuedList.length}人）`;
     } else {
       rankedQueueStatusEl.textContent = `待機中（キュー参加 ${queuedList.length}人）`;
@@ -3985,23 +3983,23 @@ function applyRankedResultDelta(info) {
   }
 
   let oppRating = DEFAULT_RATING;
-  if (activeRankedPair) {
-    const oppRole = Number(activeRankedPair.a) === myRole ? Number(activeRankedPair.b) : Number(activeRankedPair.a);
+  if (globalThis.activeRankedPair) {
+    const oppRole = Number(globalThis.activeRankedPair.a) === myRole ? Number(globalThis.activeRankedPair.b) : Number(globalThis.activeRankedPair.a);
     if (oppRole > 0) {
-      lastRankedOpponentRole = oppRole;
+      globalThis.lastRankedOpponentRole = oppRole;
       oppRating = getRatingOfRole(oppRole);
     }
   }
 
-  const expected = 1 / (1 + Math.pow(10, (oppRating - myRating) / 400));
+  const expected = 1 / (1 + Math.pow(10, (oppRating - globalThis.myRating) / 400));
   const actual = won ? 1 : 0;
   const kFactor = 24;
   const delta = Math.round(kFactor * (actual - expected));
 
-  myRating = Math.max(100, myRating + delta);
-  myPeakRating = Math.max(myPeakRating, myRating);
-  if (won) myStats.wins = (myStats.wins || 0) + 1;
-  else myStats.losses = (myStats.losses || 0) + 1;
+  globalThis.myRating = Math.max(100, globalThis.myRating + delta);
+  globalThis.myPeakRating = Math.max(globalThis.myPeakRating, globalThis.myRating);
+  if (won) globalThis.myStats.wins = (globalThis.myStats.wins || 0) + 1;
+  else globalThis.myStats.losses = (globalThis.myStats.losses || 0) + 1;
 
   saveRatingAndTitles();
   updateRatingBadge();
@@ -4010,27 +4008,27 @@ function applyRankedResultDelta(info) {
   const curUsername = loggedInUsername || sanitizePlayerName(myName, myRole);
   safeWsSend({
     type: "ranked_result",
-    winnerRole: won ? myRole : (activeRankedPair ? (Number(activeRankedPair.a) === myRole ? Number(activeRankedPair.b) : Number(activeRankedPair.a)) : 0),
-    loserRole: won ? (activeRankedPair ? (Number(activeRankedPair.a) === myRole ? Number(activeRankedPair.b) : Number(activeRankedPair.a)) : 0) : myRole,
+    winnerRole: won ? myRole : (globalThis.activeRankedPair ? (Number(globalThis.activeRankedPair.a) === myRole ? Number(globalThis.activeRankedPair.b) : Number(globalThis.activeRankedPair.a)) : 0),
+    loserRole: won ? (globalThis.activeRankedPair ? (Number(globalThis.activeRankedPair.a) === myRole ? Number(globalThis.activeRankedPair.b) : Number(globalThis.activeRankedPair.a)) : 0) : myRole,
     winnerName: won ? curUsername : null,
     loserName: !won ? curUsername : null,
-    winnerRating: won ? myRating : null,
-    loserRating: !won ? myRating : null,
+    winnerRating: won ? globalThis.myRating : null,
+    loserRating: !won ? globalThis.myRating : null,
     winnerDelta: won ? delta : null,
     loserDelta: !won ? delta : null,
-    winnerWins: won ? myStats.wins : null,
-    loserLosses: !won ? myStats.losses : null
+    winnerWins: won ? globalThis.myStats.wins : null,
+    loserLosses: !won ? globalThis.myStats.losses : null
   });
 
   return {
     won,
     delta,
-    rating: myRating
+    rating: globalThis.myRating
   };
 }
 
 async function fetchAndRenderRanking(limit = 20, force = false) {
-  const listEl = document.getElementById("ranking-list");
+  const listEl = document.getElementById("ranking-list") || document.getElementById("ranking-content");
   if (!listEl) return;
 
   try {
@@ -4045,13 +4043,15 @@ async function fetchAndRenderRanking(limit = 20, force = false) {
     if (rows.length === 0) return;
 
     listEl.innerHTML = "";
+    const ul = document.createElement("ul");
     rows.forEach((row, idx) => {
       const li = document.createElement("li");
       const rName = sanitizePlayerName(row.username || row.name || `Player${idx + 1}`, idx + 1);
       const rVal = Math.round(Number(row.rating) || DEFAULT_RATING);
       li.textContent = `${idx + 1}. ${rName} — ${rVal}`;
-      listEl.appendChild(li);
+      ul.appendChild(li);
     });
+    listEl.appendChild(ul);
   } catch (_) {}
 }
 
@@ -4072,14 +4072,14 @@ function init() {
   if (
     typeof syncTitleUnlockConditions === "function" &&
     typeof rebuildTitleSelectOptions === "function" &&
-    Array.isArray(unlockedTitles) &&
-    typeof equippedTitle !== "undefined"
+    Array.isArray(globalThis.unlockedTitles) &&
+    typeof globalThis.equippedTitle !== "undefined"
   ) {
     syncTitleUnlockConditions();
     rebuildTitleSelectOptions();
     if (titleSelectEl) {
-      titleSelectEl.value = equippedTitle;
-      syncTitleSelectStyle(titleSelectEl, equippedTitle);
+      titleSelectEl.value = globalThis.equippedTitle;
+      syncTitleSelectStyle(titleSelectEl, globalThis.equippedTitle);
     }
   }
 
